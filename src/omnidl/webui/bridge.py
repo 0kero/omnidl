@@ -1,14 +1,10 @@
-"""JS <-> Python bridge connecting the OmniDL v3.0 WebUI to OmniDLService."""
+"""JS <-> Python bridge connecting the OmniDL Desktop WebUI to OmniDLService."""
 
 from __future__ import annotations
 
 import contextlib
-import ctypes
 import json
 import logging
-import os
-import subprocess
-import sys
 import threading
 import time
 import webbrowser
@@ -31,167 +27,19 @@ from ..service import (
 )
 from ..updater import should_run_weekly_check
 from ..url_utils import detect_platform, normalize_url, parse_playlist_items
-
-_LOGGER = logging.getLogger("omnidl.webui")
-
-_BLOCKED_OPEN_EXTENSIONS: frozenset[str] = frozenset(
-    {
-        ".exe",
-        ".bat",
-        ".cmd",
-        ".ps1",
-        ".vbs",
-        ".vbe",
-        ".js",
-        ".jse",
-        ".wsf",
-        ".wsh",
-        ".msi",
-        ".msp",
-        ".com",
-        ".scr",
-        ".hta",
-        ".cpl",
-        ".msc",
-        ".reg",
-        ".lnk",
-        ".pif",
-        ".inf",
-    }
+from .helpers import (
+    BLOCKED_OPEN_EXTENSIONS as _BLOCKED_OPEN_EXTENSIONS,
+)
+from .helpers import (
+    apply_windows_titlebar_theme,
+    apply_windows_window_icon,  # noqa: F401
+    validate_netscape_cookies_file,
+)
+from .helpers import (
+    open_os_path as _open_os_path,
 )
 
-
-def validate_netscape_cookies_file(path: Path) -> str | None:
-    """Return an error message if path is not a valid Netscape cookies.txt file, else None."""
-    if not path.is_file():
-        return "Selected cookies file does not exist."
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError as exc:
-        return f"Cannot read cookies file: {exc}"
-    if not text.strip():
-        return "Selected cookies file is empty. Export cookies in Netscape format."
-    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-    has_header = any(
-        ln.startswith(("# Netscape HTTP Cookie File", "# HTTP Cookie File"))
-        for ln in lines[:5]
-    )
-    has_cookie_row = any(
-        not ln.startswith("#") and len(ln.split("\t")) >= 7
-        for ln in lines[:100]
-    )
-    if not has_header and not has_cookie_row:
-        return (
-            f"'{path.name}' is not a valid Netscape cookies.txt file. "
-            "Use the 'Get cookies.txt LOCALLY' browser extension to export it."
-        )
-    return None
-
-
-def _open_os_path(path: Path, *, is_folder: bool = False) -> bool:
-    if is_folder:
-        path.mkdir(parents=True, exist_ok=True)
-    elif not path.exists():
-        return False
-    try:
-        if sys.platform == "win32":
-            os.startfile(str(path))  # type: ignore[attr-defined]
-        elif sys.platform == "darwin":
-            subprocess.Popen(["open", str(path)])
-        else:
-            subprocess.Popen(["xdg-open", str(path)])
-        return True
-    except Exception:
-        return False
-
-
-_DARK_CAPTION_COLORS: dict[str, str] = {
-    "indigo": "#0f1014",
-    "nordic": "#101216",
-    "sage": "#111312",
-    "onyx": "#0f0f0f",
-}
-
-_LIGHT_CAPTION_COLORS: dict[str, str] = {
-    "indigo": "#f3f5f8",
-    "nordic": "#f3f6fa",
-    "sage": "#f3f7f5",
-    "onyx": "#f5f5f5",
-}
-
-
-def _hex_to_colorref(hex_color: str) -> int:
-    cleaned = hex_color.lstrip("#")
-    r = int(cleaned[0:2], 16)
-    g = int(cleaned[2:4], 16)
-    b = int(cleaned[4:6], 16)
-    return (b << 16) | (g << 8) | r
-
-
-def apply_windows_titlebar_theme(
-    window_title: str,
-    *,
-    dark: bool,
-    palette: str = "indigo",
-) -> bool:
-    """Sync Windows 10/11 native titlebar mode & exact caption color with OmniDL's theme."""
-    if sys.platform != "win32":
-        return False
-    try:
-        hwnd = ctypes.windll.user32.FindWindowW(None, window_title)
-        if not hwnd:
-            return False
-        val = ctypes.c_int(1 if dark else 0)
-        ok = False
-        # 20 = DWMWA_USE_IMMERSIVE_DARK_MODE (Win11 / Win10 20H1+), 19 = legacy Win10
-        for attr in (20, 19):
-            res = ctypes.windll.dwmapi.DwmSetWindowAttribute(
-                hwnd, attr, ctypes.byref(val), ctypes.sizeof(val)
-            )
-            if res == 0:
-                ok = True
-                break
-        # 35 = DWMWA_CAPTION_COLOR (Win11 22H2+): seamlessly match the active palette surface
-        color_hex = (
-            _DARK_CAPTION_COLORS.get(palette, "#0f1014")
-            if dark
-            else _LIGHT_CAPTION_COLORS.get(palette, "#f6f7f9")
-        )
-        colorref = ctypes.c_uint32(_hex_to_colorref(color_hex))
-        with contextlib.suppress(Exception):
-            ctypes.windll.dwmapi.DwmSetWindowAttribute(
-                hwnd, 35, ctypes.byref(colorref), ctypes.sizeof(colorref)
-            )
-        return ok
-    except Exception:
-        pass
-    return False
-
-
-def apply_windows_window_icon(window_title: str, ico_path: Path) -> bool:
-    """Apply the custom OmniDL .ico to the native Win32 window titlebar and taskbar."""
-    if sys.platform != "win32" or not ico_path.is_file():
-        return False
-    try:
-        hwnd = ctypes.windll.user32.FindWindowW(None, window_title)
-        if not hwnd:
-            return False
-        image_icon = 1
-        lr_loadfromfile = 0x0010
-        wm_seticon = 0x0080
-        hicon_small = ctypes.windll.user32.LoadImageW(
-            0, str(ico_path), image_icon, 16, 16, lr_loadfromfile
-        )
-        hicon_big = ctypes.windll.user32.LoadImageW(
-            0, str(ico_path), image_icon, 32, 32, lr_loadfromfile
-        )
-        if hicon_small:
-            ctypes.windll.user32.SendMessageW(hwnd, wm_seticon, 0, hicon_small)
-        if hicon_big:
-            ctypes.windll.user32.SendMessageW(hwnd, wm_seticon, 1, hicon_big)
-        return bool(hicon_small or hicon_big)
-    except Exception:
-        return False
+_LOGGER = logging.getLogger("omnidl.webui")
 
 
 class WebUIBridge:
@@ -314,6 +162,7 @@ class WebUIBridge:
         cookies_from_browser: str | None = None,
         cookies_file: str | None = None,
         force_refresh: bool = False,
+        prefer_image: bool = False,
     ) -> dict[str, Any]:
         raw = (url or "").strip()
         if not raw:
@@ -334,7 +183,12 @@ class WebUIBridge:
                 cookie_warning = f"{file_err} Inspected without cookies."
                 file_key = ""
 
-        key = (normalized, bool(allow_playlist), browser_key, file_key)
+        key = (
+            normalized,
+            bool(allow_playlist),
+            f"{browser_key}|{'img' if prefer_image else 'vid'}",
+            file_key,
+        )
         if not force_refresh:
             with self._lock:
                 cached = self._probe_cache.get(key)
@@ -367,6 +221,7 @@ class WebUIBridge:
                 cookies_from_browser=browser_key or None,
                 cookies_file=Path(file_key) if file_key else None,
                 proxy=proxy_val,
+                prefer_image=bool(prefer_image),
             )
             _store_probe(info, key)
             return {
@@ -390,8 +245,12 @@ class WebUIBridge:
                         cookies_from_browser=None,
                         cookies_file=None,
                         proxy=proxy_val,
+                        prefer_image=bool(prefer_image),
                     )
-                    _store_probe(fallback_info, (normalized, bool(allow_playlist), "", ""))
+                    _store_probe(
+                        fallback_info,
+                        (normalized, bool(allow_playlist), "img" if prefer_image else "vid", ""),
+                    )
                     warn_msg = (
                         f"Cookies could not be read ({exc}); inspected publicly without cookies."
                     )
@@ -424,6 +283,7 @@ class WebUIBridge:
         compat_mp4: bool = True,
         clip_spec: str | None = None,
         playlist_items: str | None = None,
+        image_format: str = "original",
     ) -> dict[str, Any]:
         try:
             normalized = normalize_url(url)
@@ -444,6 +304,7 @@ class WebUIBridge:
                 quality=quality,
                 audio_format=audio_format,
                 audio_bitrate=audio_bitrate,
+                image_format=image_format,
                 compat_mp4=bool(compat_mp4),
                 clip_spec=clip_spec or None,
                 allow_playlist=bool(allow_playlist),
@@ -477,13 +338,15 @@ class WebUIBridge:
                 patch: dict[str, Any] = {
                     "output_dir": str(req.output_dir),
                     "organize_by_platform": req.organize_by_platform,
-                    "default_mode": req.mode.value,
                     "default_quality": req.quality.value,
                     "default_audio_format": req.audio_format.value,
                     "default_audio_bitrate": req.audio_bitrate,
+                    "default_image_format": req.image_format.value,
                     "compat_mp4": req.compat_mp4,
                     "cookies_from_browser": req.cookies_from_browser,
                 }
+                if req.mode.value in ("video", "audio"):
+                    patch["default_mode"] = req.mode.value
                 self._service.update_settings(patch)
 
             self._downloading = True

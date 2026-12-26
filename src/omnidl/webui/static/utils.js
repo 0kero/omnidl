@@ -1,4 +1,4 @@
-/* OmniDL v3.1 — Pure formatting, URL, language, and range helpers */
+/* OmniDL v3.2 — Pure formatting, URL, language, and range helpers */
 
 window.OmniUtils = (() => {
   "use strict";
@@ -40,9 +40,19 @@ window.OmniUtils = (() => {
     return name ? `${name} (${clean})` : clean.toUpperCase();
   }
 
+  const IG_SHORTHAND_RE = /^(?:@|(?:ig|story|stories):@?)([A-Za-z0-9](?:[A-Za-z0-9._]{0,28}[A-Za-z0-9])?)$/i;
+
+  function isValidLinkOrShorthand(raw) {
+    const trimmed = String(raw || "").trim();
+    if (!trimmed) return false;
+    return IG_SHORTHAND_RE.test(trimmed) || trimmed.includes(".");
+  }
+
   function isPurePlaylistUrl(rawUrl) {
     try {
-      const cleaned = rawUrl.includes("://") ? rawUrl.trim() : `https://${rawUrl.trim()}`;
+      const trimmed = String(rawUrl || "").trim();
+      if (IG_SHORTHAND_RE.test(trimmed)) return true;
+      const cleaned = trimmed.includes("://") ? trimmed : `https://${trimmed}`;
       const u = new URL(cleaned);
       const host = u.hostname.toLowerCase();
       const path = u.pathname.toLowerCase().replace(/\/+$/, "");
@@ -128,11 +138,107 @@ window.OmniUtils = (() => {
     return parts.join(",");
   }
 
+  const IMAGE_FIRST_HOSTS = [
+    "pinterest.com",
+    "pin.it",
+    "imgur.com",
+    "i.imgur.com",
+    "deviantart.com",
+    "pixiv.net",
+    "flickr.com",
+    "artstation.com",
+    "behance.net",
+    "unsplash.com",
+    "pexels.com",
+    "wallhaven.cc",
+    "500px.com",
+    "i.redd.it",
+    "pbs.twimg.com",
+  ];
+
+  const IMAGE_EXT_RE = /\.(jpg|jpeg|png|webp|gif|bmp|avif|tiff?)$/i;
+
+  function isImageFirstUrl(rawUrl) {
+    try {
+      const cleaned = rawUrl.includes("://") ? rawUrl.trim() : `https://${rawUrl.trim()}`;
+      const u = new URL(cleaned);
+      const host = u.hostname.toLowerCase().replace(/^www\./, "");
+      if (IMAGE_FIRST_HOSTS.some((d) => host === d || host.endsWith(`.${d}`))) return true;
+      return IMAGE_EXT_RE.test(u.pathname);
+    } catch {
+      return false;
+    }
+  }
+
+  const AUDIO_FIRST_HOSTS = [
+    "music.youtube.com",
+    "open.spotify.com",
+    "play.spotify.com",
+    "spotify.com",
+    "spotify.link",
+    "soundcloud.com",
+    "on.soundcloud.com",
+    "bandcamp.com",
+    "mixcloud.com",
+    "audiomack.com",
+    "deezer.com",
+    "anghami.com",
+  ];
+
+  const VIDEO_ONLY_HOSTS = [
+    "youtube.com",
+    "youtu.be",
+    "fb.watch",
+    "vimeo.com",
+    "twitch.tv",
+    "dailymotion.com",
+    "dai.ly",
+    "rumble.com",
+    "kick.com",
+    "streamable.com",
+    "loom.com",
+  ];
+
+  function isAudioFirstUrl(rawUrl) {
+    try {
+      const cleaned = rawUrl.includes("://") ? rawUrl.trim() : `https://${rawUrl.trim()}`;
+      const u = new URL(cleaned);
+      const host = u.hostname.toLowerCase().replace(/^www\./, "");
+      if (AUDIO_FIRST_HOSTS.some((d) => host === d || host.endsWith(`.${d}`))) return true;
+      return /\.(mp3|m4a|wav|flac|ogg|opus|aac)$/i.test(u.pathname);
+    } catch {
+      return false;
+    }
+  }
+
+  function isVideoOnlyUrl(rawUrl) {
+    try {
+      const cleaned = rawUrl.includes("://") ? rawUrl.trim() : `https://${rawUrl.trim()}`;
+      const u = new URL(cleaned);
+      const host = u.hostname.toLowerCase().replace(/^www\./, "");
+      const path = u.pathname.toLowerCase();
+      if (isAudioFirstUrl(rawUrl)) return true;
+      if (VIDEO_ONLY_HOSTS.some((d) => host === d || host.endsWith(`.${d}`))) return true;
+      if ((host.includes("instagram.com") || host.includes("facebook.com") || host.includes("fb.com")) &&
+          (path.includes("/reel/") || path.includes("/reels/") || path.includes("/videos/") || path.includes("/watch"))) {
+        return true;
+      }
+      if (host.includes("tiktok.com") && path.includes("/video/")) return true;
+      return /\.(mp4|mkv|webm|mov|m4v|avi|m3u8|mpd)$/i.test(path);
+    } catch {
+      return false;
+    }
+  }
+
   return {
     LANG_NAMES,
     escapeHtml,
     formatLangLabel,
     isPurePlaylistUrl,
+    isValidLinkOrShorthand,
+    isImageFirstUrl,
+    isAudioFirstUrl,
+    isVideoOnlyUrl,
     fmtDuration,
     parseTimestamp,
     fmtSpeed,

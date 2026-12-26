@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OmniDL v3.1.1</title>
+  <title>OmniDL v3.2.0</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -21,7 +21,7 @@
           </div>
           <div class="brand-text">
             <div class="brand-name">OmniDL</div>
-            <div class="brand-ver" id="brandVersion">v3.1.1</div>
+            <div class="brand-ver" id="brandVersion">v3.2.0</div>
           </div>
           <button id="themeToggleBtn" class="icon-btn" title="Toggle Dark / Light Theme" aria-label="Toggle theme">
             <svg id="themeIconSun" class="hidden" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -82,6 +82,10 @@
           <span class="muted">yt-dlp</span>
           <span id="ytdlpVersionText" class="mono small">—</span>
         </div>
+        <div class="status-row">
+          <span class="muted">gallery-dl</span>
+          <span id="galleryDlVersionText" class="mono small">—</span>
+        </div>
         <button id="sidebarUpdateBtn" class="btn secondary full small-btn">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
           <span id="sidebarUpdateLabel">Check Updates</span>
@@ -99,7 +103,7 @@
             <div class="input-icon-wrap">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
               <input id="urlInput" type="text" autocomplete="off" spellcheck="false"
-                placeholder="Paste any YouTube, TikTok, Instagram, Spotify, or web link (Ctrl+V auto-inspects)..." />
+                placeholder="Paste any link or type @username for Instagram Stories (Ctrl+V auto-inspects)..." />
               <button id="clearUrlBtn" class="clear-x hidden" title="Clear link" aria-label="Clear link">&times;</button>
             </div>
             <button id="pasteBtn" class="btn secondary">
@@ -119,7 +123,7 @@
             <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
           </div>
           <div class="empty-hero-title">Paste a link anywhere or press <kbd>Ctrl</kbd> + <kbd>V</kbd></div>
-          <div class="empty-hero-sub">Supports 1,800+ sites &bull; WhatsApp-ready MP4 Reels &bull; Spotify Tracks &amp; Playlists &bull; Instagram Photo Albums &bull; 100% Local</div>
+          <div class="empty-hero-sub">Supports 1,800+ video &amp; 300+ image sites &bull; WhatsApp-ready MP4 Reels &bull; Spotify Tracks &amp; Playlists &bull; Universal Photos &amp; Albums &bull; 100% Local</div>
         </div>
 
         <!-- Rich Thumbnail Preview Card (revealed smoothly on Inspect) -->
@@ -164,10 +168,11 @@
               <div class="segmented">
                 <button id="modeVideoBtn" class="seg-btn active">Video</button>
                 <button id="modeAudioBtn" class="seg-btn">Audio Only</button>
+                <button id="modeImageBtn" class="seg-btn">Image</button>
               </div>
             </div>
 
-            <!-- Quality / Audio Format Chips -->
+            <!-- Quality / Audio Format / Image Format Chips -->
             <div class="field-group span-2">
               <label id="param1Label" class="field-label">Max Video Quality</label>
               <div id="qualityChips" class="chip-row">
@@ -186,6 +191,12 @@
                 <button class="chip" data-audiofmt="flac">FLAC</button>
                 <button class="chip" data-audiofmt="wav">WAV</button>
                 <button class="chip" data-audiofmt="best">BEST</button>
+              </div>
+              <div id="imageFormatChips" class="chip-row hidden">
+                <button class="chip active" data-imagefmt="original">Original</button>
+                <button class="chip" data-imagefmt="jpg">JPG</button>
+                <button class="chip" data-imagefmt="png">PNG</button>
+                <button class="chip" data-imagefmt="webp">WEBP</button>
               </div>
             </div>
           </div>
@@ -229,7 +240,7 @@
               </select>
               <button id="togglePlaylistBtn" class="chip-toggle">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" x2="21" y1="6" y2="6"/><line x1="8" x2="21" y1="12" y2="12"/><line x1="8" x2="21" y1="18" y2="18"/><line x1="3" x2="3.01" y1="6" y2="6"/><line x1="3" x2="3.01" y1="12" y2="12"/><line x1="3" x2="3.01" y1="18" y2="18"/></svg>
-                <span>Playlist</span>
+                <span id="togglePlaylistLabel">Playlist</span>
               </button>
               <button id="toggleClipBtn" class="chip-toggle">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" x2="8.12" y1="4" y2="15.88"/><line x1="14.47" x2="20" y1="14.48" y2="20"/><line x1="8.12" x2="12" y1="8.12" y2="12"/></svg>
@@ -568,6 +579,15 @@
                 <option value="0">Best VBR</option>
               </select>
             </div>
+            <div class="setting-row">
+              <div class="setting-name">Default Image Format</div>
+              <select id="setImageFmt" class="compact-select">
+                <option value="original">Original (Best)</option>
+                <option value="jpg">JPG</option>
+                <option value="png">PNG</option>
+                <option value="webp">WEBP</option>
+              </select>
+            </div>
             <label class="setting-row pointer">
               <div class="setting-name">Embed Metadata &amp; Cover Art (Audio)</div>
               <input id="setEmbedMeta" type="checkbox" />
@@ -705,6 +725,9 @@
   <div id="toastContainer" class="toast-container"></div>
 
   <script src="utils.js"></script>
+  <script src="state.js"></script>
+  <script src="playlist_ui.js"></script>
+  <script src="tabs_ui.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

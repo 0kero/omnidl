@@ -1,4 +1,4 @@
-"""Native Edge WebView2 desktop window launcher for OmniDL v3.0."""
+"""Native Edge WebView2 desktop window launcher for OmniDL."""
 
 from __future__ import annotations
 
@@ -51,14 +51,14 @@ def _resolve_icon_path() -> Path:
 
 
 def launch_modern_gui() -> None:
-    """Launch OmniDL v3.0 in a native Edge WebView2 desktop window."""
+    """Launch OmniDL in a native Edge WebView2 desktop window."""
     configure_logging()
     try:
         import webview
     except ImportError as exc:
         _LOGGER.error("pywebview is not installed: %s", exc)
         raise RuntimeError(
-            "pywebview is required for the OmniDL v3.0 Desktop GUI. Install it with: pip install pywebview"
+            "pywebview is required for the OmniDL Desktop GUI. Install it with: pip install pywebview"
         ) from exc
 
     global _WIN_MUTEX_HANDLE
