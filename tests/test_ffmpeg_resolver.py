@@ -9,10 +9,12 @@ import pytest
 
 from omnidl.ffmpeg_resolver import ensure_ffmpeg_on_path, resolve_ffmpeg
 
+_EXE_SUFFIX = ".exe" if os.name == "nt" else ""
+
 
 def test_resolve_ffmpeg_from_custom_directory(tmp_path: Path) -> None:
-    ffmpeg_bin = tmp_path / "ffmpeg.exe"
-    ffprobe_bin = tmp_path / "ffprobe.exe"
+    ffmpeg_bin = tmp_path / f"ffmpeg{_EXE_SUFFIX}"
+    ffprobe_bin = tmp_path / f"ffprobe{_EXE_SUFFIX}"
     ffmpeg_bin.write_bytes(b"fake")
     ffprobe_bin.write_bytes(b"fake")
 
@@ -24,7 +26,7 @@ def test_resolve_ffmpeg_from_custom_directory(tmp_path: Path) -> None:
 
 
 def test_resolve_ffmpeg_from_custom_file_without_ffprobe(tmp_path: Path) -> None:
-    ffmpeg_bin = tmp_path / "ffmpeg-custom.exe"
+    ffmpeg_bin = tmp_path / f"ffmpeg-custom{_EXE_SUFFIX}"
     ffmpeg_bin.write_bytes(b"fake")
 
     info = resolve_ffmpeg(ffmpeg_bin, auto_fetch=False)
@@ -34,7 +36,7 @@ def test_resolve_ffmpeg_from_custom_file_without_ffprobe(tmp_path: Path) -> None
 
 
 def test_resolve_ffmpeg_from_env_var(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    ffmpeg_bin = tmp_path / "ffmpeg.exe"
+    ffmpeg_bin = tmp_path / f"ffmpeg{_EXE_SUFFIX}"
     ffmpeg_bin.write_bytes(b"fake")
     monkeypatch.setenv("OMNIDL_FFMPEG", str(tmp_path))
 
@@ -48,7 +50,7 @@ def test_ensure_ffmpeg_on_path_exposes_dir_and_resets_ytdlp_cache(
 ) -> None:
     from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor
 
-    ffmpeg_bin = tmp_path / "ffmpeg.exe"
+    ffmpeg_bin = tmp_path / f"ffmpeg{_EXE_SUFFIX}"
     ffmpeg_bin.write_bytes(b"fake")
     info = resolve_ffmpeg(tmp_path, auto_fetch=False)
 
