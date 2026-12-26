@@ -128,14 +128,14 @@ def run_doctor(*, auto_fetch_ffmpeg: bool = False) -> DoctorReport:
         )
     )
 
-    # 7. CustomTkinter (Desktop GUI)
-    ctk_ver = _pkg_version("customtkinter")
+    # 7. pywebview (Modern Desktop GUI)
+    wv_ver = _pkg_version("webview", "pywebview")
     checks.append(
         CheckItem(
-            name="customtkinter (Desktop GUI)",
-            status="ok" if ctk_ver else "warn",
-            detail=f"v{ctk_ver}" if ctk_ver else "Not installed (CLI works; install for 'omnidl gui')",
-            fix_hint=None if ctk_ver else "pip install customtkinter pillow",
+            name="pywebview (Modern Desktop GUI)",
+            status="ok" if wv_ver else "warn",
+            detail=f"v{wv_ver}" if wv_ver else "Not installed (CLI works; install for 'omnidl gui')",
+            fix_hint=None if wv_ver else "pip install pywebview",
         )
     )
 

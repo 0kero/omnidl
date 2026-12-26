@@ -25,5 +25,5 @@ python -m pytest --cov=omnidl --cov-report=term-missing -q
 1. **Synthetic Test Data Only:** Never commit real personal URLs, account handles, usernames, or post/video/playlist IDs in tests, fixtures, comments, or documentation. Always use synthetic placeholders (`example_creator`, `SampleVid01`, `SamplePost12345`, `PLSampleList123`, `https://example.com/...`).
 2. **Never Persist Secrets:** Do not store `cookies.txt` paths or credentials in `UserConfig`, SQLite databases, or log output.
 3. **Subprocess Hygiene (Windows):** Every `ffmpeg` / `ffprobe` subprocess call must pass `stdin=subprocess.DEVNULL` and `creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)`.
-4. **Keep Core UI-Agnostic:** Business logic belongs in `src/omnidl/` (and exposed via `OmniDLService`), never coupled directly to Tkinter or a specific GUI toolkit.
+4. **Keep Core UI-Agnostic:** Business logic belongs in `src/omnidl/` (and exposed via `OmniDLService`), never coupled directly to Edge WebView2 or any specific GUI toolkit.
 5. **Respect DRM:** Pull requests attempting to decrypt or bypass DRM-protected streams will not be accepted.

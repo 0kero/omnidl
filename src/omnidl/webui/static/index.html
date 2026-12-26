@@ -1,0 +1,622 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark" data-palette="indigo">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OmniDL v3.0.0</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar Navigation -->
+    <aside class="sidebar">
+      <div class="sidebar-top">
+        <div class="brand">
+          <div class="brand-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 4v12"/>
+              <path d="m8 12 4 4 4-4"/>
+              <path d="M4 20h16"/>
+            </svg>
+          </div>
+          <div class="brand-text">
+            <div class="brand-name">OmniDL</div>
+            <div class="brand-ver" id="brandVersion">v3.0.0</div>
+          </div>
+          <button id="themeToggleBtn" class="icon-btn" title="Toggle Dark / Light Theme" aria-label="Toggle theme">
+            <svg id="themeIconSun" class="hidden" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+            </svg>
+            <svg id="themeIconMoon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+            </svg>
+          </button>
+        </div>
+
+        <nav class="nav-list" aria-label="Main navigation">
+          <button class="nav-item active" data-tab="download">
+            <span class="nav-left">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
+              <span>Download</span>
+            </span>
+          </button>
+
+          <button class="nav-item" data-tab="queue">
+            <span class="nav-left">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" x2="21" y1="6" y2="6"/><line x1="8" x2="21" y1="12" y2="12"/><line x1="8" x2="21" y1="18" y2="18"/><line x1="3" x2="3.01" y1="6" y2="6"/><line x1="3" x2="3.01" y1="12" y2="12"/><line x1="3" x2="3.01" y1="18" y2="18"/></svg>
+              <span>Queue</span>
+            </span>
+            <span id="navQueueBadge" class="badge accent">0</span>
+          </button>
+
+          <button class="nav-item" data-tab="history">
+            <span class="nav-left">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+              <span>History</span>
+            </span>
+            <span id="navHistoryBadge" class="badge">0</span>
+          </button>
+
+          <button class="nav-item" data-tab="settings">
+            <span class="nav-left">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+              <span>Settings</span>
+            </span>
+          </button>
+
+          <button class="nav-item" data-tab="system">
+            <span class="nav-left">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+              <span>System</span>
+            </span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="status-row">
+          <span class="muted">FFmpeg</span>
+          <span id="ffmpegStatusPill" class="dot-status ok">Ready</span>
+        </div>
+        <div class="status-row">
+          <span class="muted">yt-dlp</span>
+          <span id="ytdlpVersionText" class="mono small">—</span>
+        </div>
+        <button id="sidebarUpdateBtn" class="btn secondary full small-btn">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+          <span id="sidebarUpdateLabel">Check Updates</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="main-content">
+      <!-- ==================== DOWNLOAD SCREEN ==================== -->
+      <section id="view-download" class="view active">
+        <!-- URL Bar -->
+        <div class="card url-card">
+          <div class="url-row">
+            <div class="input-icon-wrap">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+              <input id="urlInput" type="text" autocomplete="off" spellcheck="false"
+                placeholder="Paste any YouTube, TikTok, Instagram, Spotify, or web link (Ctrl+V auto-inspects)..." />
+              <button id="clearUrlBtn" class="clear-x hidden" title="Clear link" aria-label="Clear link">&times;</button>
+            </div>
+            <button id="pasteBtn" class="btn secondary">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>
+              <span>Paste</span>
+            </button>
+            <button id="inspectBtn" class="btn accent-outline">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+              <span>Inspect</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Smart Empty State (shown before first URL inspection) -->
+        <div id="emptyPreviewState" class="card empty-hero">
+          <div class="empty-hero-icon">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
+          </div>
+          <div class="empty-hero-title">Paste a link anywhere or press <kbd>Ctrl</kbd> + <kbd>V</kbd></div>
+          <div class="empty-hero-sub">Supports 1,800+ sites &bull; WhatsApp-ready MP4 Reels &bull; Spotify Tracks &amp; Playlists &bull; Instagram Photo Albums &bull; 100% Local</div>
+        </div>
+
+        <!-- Rich Thumbnail Preview Card (revealed smoothly on Inspect) -->
+        <div id="previewCard" class="card preview-card hidden">
+          <div class="thumb-wrap">
+            <img id="previewThumbImg" class="thumb-img hidden" alt="Media thumbnail" />
+            <div id="previewThumbFallback" class="thumb-fallback">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+            </div>
+            <span id="previewDurBadge" class="thumb-dur">—</span>
+          </div>
+          <div class="preview-info">
+            <div class="preview-badges">
+              <span id="previewPlatform" class="pill accent">Web</span>
+              <span id="previewUploader" class="muted small truncate"></span>
+            </div>
+            <h2 id="previewTitle" class="preview-title" dir="auto">Inspecting...</h2>
+            <div id="previewMeta" class="muted small"></div>
+          </div>
+          <div class="size-box">
+            <div class="size-box-label">Estimated Size</div>
+            <div id="sizeValue" class="size-box-value">—</div>
+            <div id="sizeDetail" class="size-box-detail">—</div>
+          </div>
+        </div>
+
+        <!-- Download Controls Card -->
+        <div class="card options-card">
+          <div class="options-grid">
+            <!-- Mode -->
+            <div class="field-group">
+              <label class="field-label">Mode</label>
+              <div class="segmented">
+                <button id="modeVideoBtn" class="seg-btn active">Video</button>
+                <button id="modeAudioBtn" class="seg-btn">Audio Only</button>
+              </div>
+            </div>
+
+            <!-- Quality / Audio Format Chips -->
+            <div class="field-group span-2">
+              <label id="param1Label" class="field-label">Max Video Quality</label>
+              <div id="qualityChips" class="chip-row">
+                <button class="chip active" data-quality="best">Best</button>
+                <button class="chip" data-quality="2160p">4K</button>
+                <button class="chip" data-quality="1440p">1440p</button>
+                <button class="chip" data-quality="1080p">1080p</button>
+                <button class="chip" data-quality="720p">720p</button>
+                <button class="chip" data-quality="480p">480p</button>
+                <button class="chip" data-quality="360p">360p</button>
+              </div>
+              <div id="audioFormatChips" class="chip-row hidden">
+                <button class="chip active" data-audiofmt="mp3">MP3</button>
+                <button class="chip" data-audiofmt="m4a">M4A</button>
+                <button class="chip" data-audiofmt="opus">OPUS</button>
+                <button class="chip" data-audiofmt="flac">FLAC</button>
+                <button class="chip" data-audiofmt="wav">WAV</button>
+                <button class="chip" data-audiofmt="best">BEST</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Bitrate Chips (Audio Mode only) -->
+          <div id="bitrateRow" class="field-group hidden">
+            <label class="field-label">Audio Bitrate</label>
+            <div class="chip-row">
+              <button class="chip" data-bitrate="320">320 kbps</button>
+              <button class="chip" data-bitrate="256">256 kbps</button>
+              <button class="chip active" data-bitrate="192">192 kbps</button>
+              <button class="chip" data-bitrate="128">128 kbps</button>
+              <button class="chip" data-bitrate="0">Best VBR</button>
+            </div>
+          </div>
+
+          <!-- Secondary Row: Toggles + Auth + Panel Switches -->
+          <div class="toggles-bar">
+            <div class="toggles-left">
+              <label id="compatWrap" class="check-label">
+                <input id="compatChk" type="checkbox" checked />
+                <span>WhatsApp MP4 (H.264/AAC)</span>
+              </label>
+              <label id="subsWrap" class="check-label">
+                <input id="subsChk" type="checkbox" />
+                <span>Embed Subtitles</span>
+              </label>
+              <label class="check-label">
+                <input id="byPlatformChk" type="checkbox" />
+                <span>By Platform</span>
+              </label>
+            </div>
+            <div class="toggles-right">
+              <select id="cookiesSelect" class="compact-select" title="Authentication Cookies">
+                <option value="none">Cookies: None</option>
+                <option value="file">cookies.txt file...</option>
+                <option value="firefox">Cookies: Firefox</option>
+                <option value="edge">Cookies: Edge</option>
+                <option value="chrome">Cookies: Chrome</option>
+                <option value="brave">Cookies: Brave</option>
+              </select>
+              <button id="togglePlaylistBtn" class="chip-toggle">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" x2="21" y1="6" y2="6"/><line x1="8" x2="21" y1="12" y2="12"/><line x1="8" x2="21" y1="18" y2="18"/><line x1="3" x2="3.01" y1="6" y2="6"/><line x1="3" x2="3.01" y1="12" y2="12"/><line x1="3" x2="3.01" y1="18" y2="18"/></svg>
+                <span>Playlist</span>
+              </button>
+              <button id="toggleClipBtn" class="chip-toggle">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" x2="8.12" y1="4" y2="15.88"/><line x1="14.47" x2="20" y1="14.48" y2="20"/><line x1="8.12" x2="12" y1="8.12" y2="12"/></svg>
+                <span>Clip</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Security Row for cookies.txt (Hidden unless file chosen) -->
+          <div id="cookieSecurityRow" class="cookie-banner hidden">
+            <div class="cookie-banner-left">
+              <span id="cookieFileLabel" class="mono small">cookies.txt</span>
+              <label class="check-label warn-text">
+                <input id="deleteCookiesChk" type="checkbox" />
+                <span>Auto-delete <code>cookies.txt</code> after download (Recommended)</span>
+              </label>
+            </div>
+            <button id="clearCookiesFileBtn" class="btn ghost small-btn">Remove</button>
+          </div>
+
+          <!-- Precision Visual Clip Panel -->
+          <div id="clipPanel" class="subpanel hidden">
+            <div class="subpanel-head">
+              <span class="subpanel-title">Clip Section <span id="clipSummaryBadge" class="accent-text"></span></span>
+              <div class="preset-row">
+                <button class="mini-btn" data-clip-preset="first30">First 30s</button>
+                <button class="mini-btn" data-clip-preset="first60">First 1m</button>
+                <button class="mini-btn" data-clip-preset="last30">Last 30s</button>
+                <button class="mini-btn" data-clip-preset="full">Full</button>
+              </div>
+            </div>
+            <div class="clip-controls">
+              <div class="clip-line">
+                <span class="clip-lbl">Start</span>
+                <button class="mini-btn" data-clip-step="start:-5">-5s</button>
+                <input id="clipStartText" type="text" class="time-input mono" value="00:00" />
+                <button class="mini-btn" data-clip-step="start:5">+5s</button>
+                <input id="clipStartSlider" type="range" min="0" max="600" value="0" class="flex-1" />
+              </div>
+              <div class="clip-line">
+                <span class="clip-lbl">End</span>
+                <button class="mini-btn" data-clip-step="end:-5">-5s</button>
+                <input id="clipEndText" type="text" class="time-input mono" value="01:00" />
+                <button class="mini-btn" data-clip-step="end:5">+5s</button>
+                <input id="clipEndSlider" type="range" min="1" max="600" value="60" class="flex-1" />
+              </div>
+            </div>
+          </div>
+
+          <!-- Visual Playlist Panel (All / Range / Pick Videos + Search) -->
+          <div id="playlistPanel" class="subpanel hidden">
+            <div class="subpanel-head">
+              <div class="segmented small-seg">
+                <button class="seg-btn active" data-pl-mode="all">All</button>
+                <button class="seg-btn" data-pl-mode="range">Range</button>
+                <button class="seg-btn" data-pl-mode="pick">Pick Videos</button>
+              </div>
+              <div class="pl-head-right">
+                <label class="check-label small">
+                  <input id="plSubfolderChk" type="checkbox" checked />
+                  <span>Save in Subfolder</span>
+                </label>
+                <button id="plReloadBtn" class="mini-btn">Load Videos</button>
+              </div>
+            </div>
+
+            <div id="plRangeBox" class="pl-range-row hidden">
+              <span class="muted small">From #</span>
+              <input id="plFromInput" type="number" min="1" value="1" class="num-input" />
+              <span class="muted small">To #</span>
+              <input id="plToInput" type="number" min="1" value="5" class="num-input" />
+              <span id="plRangeHint" class="muted small"></span>
+            </div>
+
+            <div id="plPickBox" class="pl-pick-box hidden">
+              <div class="pl-pick-toolbar">
+                <input id="plSearchInput" type="text" placeholder="Filter playlist videos..." class="compact-input flex-1" />
+                <button id="plSelectAllBtn" class="mini-btn">Select All</button>
+                <button id="plSelectNoneBtn" class="mini-btn">Clear</button>
+              </div>
+              <div id="plEntriesList" class="pl-entries-list">
+                <div class="muted small">Click "Load Videos" or Inspect a playlist link to pick individual items.</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Read-Only Save To Row -->
+          <div class="save-row">
+            <span class="field-label inline-lbl">Save To:</span>
+            <input id="saveToInput" type="text" readonly class="readonly-path mono" />
+            <button id="browseFolderBtn" class="btn secondary small-btn">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+              <span>Browse</span>
+            </button>
+            <button id="openFolderBtn" class="btn secondary small-btn">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" x2="21" y1="14" y2="3"/></svg>
+              <span>Open Folder</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Primary Action Bar -->
+        <div class="action-bar">
+          <button id="downloadBtn" class="btn primary hero-btn">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
+            <span>Download Now</span>
+          </button>
+          <button id="addToQueueBtn" class="btn accent-outline">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+            <span>Add to Queue</span>
+          </button>
+          <button id="cancelBtn" class="btn danger" disabled>Cancel</button>
+        </div>
+
+        <!-- Live Progress Card + Instant Open File/Folder + Collapsible Activity Log -->
+        <div class="card progress-card">
+          <div class="progress-head">
+            <span id="progressStatus" class="progress-status">Ready</span>
+            <div class="progress-right">
+              <span id="progressStats" class="mono small muted"></span>
+              <div id="doneQuickActions" class="quick-actions hidden">
+                <button id="doneOpenFileBtn" class="mini-btn primary-mini">Open File</button>
+                <button id="doneOpenFolderBtn" class="mini-btn">Open Folder</button>
+              </div>
+            </div>
+          </div>
+          <div class="progress-track">
+            <div id="progressFill" class="progress-fill"></div>
+          </div>
+
+          <div class="log-drawer">
+            <div class="log-drawer-head">
+              <button id="toggleLogBtn" class="log-toggle-btn">
+                <span id="logChevron">&#9656;</span> Activity Log <span id="logCountBadge" class="muted small">(0)</span>
+              </button>
+              <div class="log-drawer-actions">
+                <button id="copyLogBtn" class="mini-btn hidden">Copy Log</button>
+                <button id="clearLogBtn" class="mini-btn hidden">Clear</button>
+              </div>
+            </div>
+            <pre id="activityLog" class="activity-log hidden"></pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== QUEUE SCREEN ==================== -->
+      <section id="view-queue" class="view">
+        <div class="view-header">
+          <div>
+            <h1 class="view-title">Download Queue</h1>
+            <p class="view-sub">Persisted automatically in SQLite — survives restarts and crashes.</p>
+          </div>
+          <div class="btn-group">
+            <button id="queueStartBtn" class="btn primary small-btn">Start Queue</button>
+            <button id="queueStopBtn" class="btn danger small-btn" disabled>Stop</button>
+            <button id="queueRetryBtn" class="btn secondary small-btn">Retry Failed</button>
+            <button id="queueClearDoneBtn" class="btn secondary small-btn">Clear Finished</button>
+            <button id="queueClearAllBtn" class="btn ghost small-btn">Clear All</button>
+          </div>
+        </div>
+
+        <div class="card bulk-card">
+          <textarea id="bulkQueueInput" rows="3" placeholder="Paste multiple URLs (one per line) — uses your current Download quality & mode settings..."></textarea>
+          <button id="bulkAddBtn" class="btn accent-outline">+ Add Links</button>
+        </div>
+
+        <div id="queueList" class="list-stack"></div>
+      </section>
+
+      <!-- ==================== HISTORY SCREEN ==================== -->
+      <section id="view-history" class="view">
+        <div class="view-header">
+          <div>
+            <h1 class="view-title">Download History</h1>
+            <p class="view-sub">Search, reopen files, delete individual records, or export to JSON / CSV.</p>
+          </div>
+          <div class="btn-group">
+            <button id="exportJsonBtn" class="btn secondary small-btn">Export JSON</button>
+            <button id="exportCsvBtn" class="btn secondary small-btn">Export CSV</button>
+            <button id="clearHistoryBtn" class="btn danger small-btn">Clear All</button>
+          </div>
+        </div>
+
+        <div class="filter-bar">
+          <input id="historySearchInput" type="text" placeholder="Search by title, URL, or platform..." class="compact-input flex-1" />
+          <div class="segmented small-seg">
+            <button class="seg-btn active" data-hist-status="">All</button>
+            <button class="seg-btn" data-hist-status="completed">Completed</button>
+            <button class="seg-btn" data-hist-status="failed">Failed</button>
+            <button class="seg-btn" data-hist-status="cancelled">Cancelled</button>
+          </div>
+        </div>
+
+        <div id="historyList" class="list-stack"></div>
+      </section>
+
+      <!-- ==================== SETTINGS SCREEN ==================== -->
+      <section id="view-settings" class="view">
+        <div class="view-header">
+          <div>
+            <h1 class="view-title">Settings</h1>
+            <p class="view-sub">Stored atomically in <code>config.json</code>. Cookie file paths are never saved.</p>
+          </div>
+          <div class="btn-group">
+            <button id="resetSettingsBtn" class="btn secondary small-btn">Reset Defaults</button>
+            <button id="saveSettingsBtn" class="btn primary small-btn">Save Settings</button>
+          </div>
+        </div>
+
+        <div class="settings-grid">
+          <div class="card settings-card">
+            <h3 class="card-section-title">Appearance &amp; Storage</h3>
+            <div class="setting-row">
+              <div>
+                <div class="setting-name">Theme Mode</div>
+                <div class="setting-desc">Syncs with Windows 11 native titlebar</div>
+              </div>
+              <select id="setTheme" class="compact-select">
+                <option value="dark">Dark Mode</option>
+                <option value="light">Light Mode</option>
+              </select>
+            </div>
+            <div class="field-group">
+              <div class="setting-name">Color Palette</div>
+              <div class="palette-grid" id="paletteGrid">
+                <button type="button" class="palette-card active" data-palette-pick="indigo">
+                  <span class="palette-swatch" style="background:#13151a;"><span class="palette-swatch-dot" style="background:#6366f1;"></span></span>
+                  <span><div class="palette-label">Graphite Indigo</div><div class="palette-sub">Calm &amp; refined</div></span>
+                </button>
+                <button type="button" class="palette-card" data-palette-pick="nordic">
+                  <span class="palette-swatch" style="background:#14171c;"><span class="palette-swatch-dot" style="background:#3b82f6;"></span></span>
+                  <span><div class="palette-label">Carbon Nordic</div><div class="palette-sub">Cool &amp; crisp</div></span>
+                </button>
+                <button type="button" class="palette-card" data-palette-pick="sage">
+                  <span class="palette-swatch" style="background:#151816;"><span class="palette-swatch-dot" style="background:#10b981;"></span></span>
+                  <span><div class="palette-label">Obsidian Sage</div><div class="palette-sub">Organic &amp; quiet</div></span>
+                </button>
+                <button type="button" class="palette-card" data-palette-pick="onyx">
+                  <span class="palette-swatch" style="background:#0f0f0f;"><span class="palette-swatch-dot" style="background:#2563eb;"></span></span>
+                  <span><div class="palette-label">Classic Dark</div><div class="palette-sub">Balanced neutral black</div></span>
+                </button>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-name">Default Output Folder</div>
+                <div id="setOutputDirText" class="setting-desc mono"></div>
+              </div>
+              <button id="setBrowseOutputBtn" class="btn secondary small-btn">Change</button>
+            </div>
+            <label class="setting-row pointer">
+              <div>
+                <div class="setting-name">Organize by Platform</div>
+                <div class="setting-desc">Save into YouTube/, Spotify/, Instagram/ subfolders</div>
+              </div>
+              <input id="setByPlatform" type="checkbox" />
+            </label>
+            <label class="setting-row pointer">
+              <div>
+                <div class="setting-name">WhatsApp-Ready MP4 by Default</div>
+                <div class="setting-desc">Prefer H.264 (yuv420p) + AAC + faststart</div>
+              </div>
+              <input id="setCompatMp4" type="checkbox" />
+            </label>
+          </div>
+
+          <div class="card settings-card">
+            <h3 class="card-section-title">Defaults &amp; Metadata</h3>
+            <div class="setting-row">
+              <div class="setting-name">Default Video Quality</div>
+              <select id="setQuality" class="compact-select">
+                <option value="best">Best</option>
+                <option value="2160p">2160p (4K)</option>
+                <option value="1440p">1440p</option>
+                <option value="1080p">1080p</option>
+                <option value="720p">720p</option>
+                <option value="480p">480p</option>
+                <option value="360p">360p</option>
+              </select>
+            </div>
+            <div class="setting-row">
+              <div class="setting-name">Default Audio Format</div>
+              <select id="setAudioFmt" class="compact-select">
+                <option value="mp3">MP3</option>
+                <option value="m4a">M4A</option>
+                <option value="opus">OPUS</option>
+                <option value="flac">FLAC</option>
+                <option value="wav">WAV</option>
+                <option value="best">BEST</option>
+              </select>
+            </div>
+            <div class="setting-row">
+              <div class="setting-name">Default Audio Bitrate</div>
+              <select id="setAudioBitrate" class="compact-select">
+                <option value="320">320 kbps</option>
+                <option value="256">256 kbps</option>
+                <option value="192">192 kbps</option>
+                <option value="128">128 kbps</option>
+                <option value="0">Best VBR</option>
+              </select>
+            </div>
+            <label class="setting-row pointer">
+              <div class="setting-name">Embed Metadata &amp; Cover Art (Audio)</div>
+              <input id="setEmbedMeta" type="checkbox" />
+            </label>
+          </div>
+
+          <div class="card settings-card span-2-settings">
+            <h3 class="card-section-title">Network, Subtitles &amp; Updates</h3>
+            <div class="settings-two-col">
+              <div class="setting-row">
+                <div>
+                  <div class="setting-name">Subtitle Languages</div>
+                  <div class="setting-desc">Comma-separated codes (e.g. en, en-orig, ar)</div>
+                </div>
+                <input id="setSubLangs" type="text" class="compact-input mono w-160" />
+              </div>
+              <div class="setting-row">
+                <div>
+                  <div class="setting-name">Concurrent Fragments</div>
+                  <div class="setting-desc">Parallel HLS/DASH chunks (1–16)</div>
+                </div>
+                <input id="setFragments" type="number" min="1" max="16" class="num-input" />
+              </div>
+              <div class="setting-row">
+                <div>
+                  <div class="setting-name">Speed Rate Limit</div>
+                  <div class="setting-desc">Leave blank for unlimited (e.g. 5M, 500K)</div>
+                </div>
+                <input id="setRateLimit" type="text" placeholder="Unlimited" class="compact-input mono w-160" />
+              </div>
+              <div class="setting-row">
+                <div>
+                  <div class="setting-name">Proxy URL</div>
+                  <div class="setting-desc">Optional HTTP/SOCKS5 proxy</div>
+                </div>
+                <input id="setProxy" type="text" placeholder="None" class="compact-input mono w-160" />
+              </div>
+              <label class="setting-row pointer">
+                <div>
+                  <div class="setting-name">Weekly Automatic yt-dlp Updates</div>
+                  <div class="setting-desc">SHA-256 verified overlay updates from PyPI</div>
+                </div>
+                <input id="setAutoUpdate" type="checkbox" />
+              </label>
+              <label class="setting-row pointer">
+                <div>
+                  <div class="setting-name">Check GitHub for New OmniDL Releases</div>
+                  <div class="setting-desc">Notifies when a newer desktop app version ships</div>
+                </div>
+                <input id="setCheckAppUpdates" type="checkbox" />
+              </label>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== SYSTEM SCREEN ==================== -->
+      <section id="view-system" class="view">
+        <div class="view-header">
+          <div>
+            <h1 class="view-title">System Diagnostics &amp; Updates</h1>
+            <p class="view-sub">Live health check from <code>omnidl doctor</code> and privacy-redacted local logs.</p>
+          </div>
+          <div class="btn-group">
+            <button id="sysOpenLogBtn" class="btn secondary small-btn">Open Log File</button>
+            <button id="sysRefreshDiagBtn" class="btn secondary small-btn">Re-check</button>
+            <button id="sysCheckUpdatesBtn" class="btn primary small-btn">Check &amp; Update Now</button>
+          </div>
+        </div>
+
+        <div id="updateBanner" class="card update-banner hidden">
+          <div id="updateBannerText"></div>
+          <button id="updateBannerLinkBtn" class="btn primary small-btn hidden">Open Release</button>
+        </div>
+
+        <div id="diagnosticsGrid" class="diag-grid"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Custom Confirm Modal -->
+  <div id="modalOverlay" class="modal-overlay hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <h3 id="modalTitle" class="modal-title">Confirm</h3>
+      <p id="modalBody" class="modal-body"></p>
+      <div class="modal-actions">
+        <button id="modalCancelBtn" class="btn secondary">Cancel</button>
+        <button id="modalConfirmBtn" class="btn danger-solid">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toastContainer" class="toast-container"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

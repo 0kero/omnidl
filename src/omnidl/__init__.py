@@ -51,7 +51,7 @@ from .queue_store import QueueStore  # noqa: E402
 from .service import OmniDLService  # noqa: E402
 from .size_estimator import SizeEstimate, estimate_download_size, format_size_bytes  # noqa: E402
 
-__version__ = "2.9.9"
+__version__ = "3.0.0"
 
 __all__ = [
     "__version__",

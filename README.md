@@ -1,21 +1,37 @@
-# OmniDL v2.9.9 — Universal Video, Audio, Spotify & Instagram Downloader
+# OmniDL v3.0 — Universal Video, Audio, Spotify & Instagram Downloader
 
 [![CI](https://github.com/0kero/omnidl/actions/workflows/ci.yml/badge.svg)](https://github.com/0kero/omnidl/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](https://www.python.org/)
+[![Platform: Windows 10/11 | Linux | macOS](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-1f2937.svg)](#download--install-windows--no-python-required)
 [![Release](https://img.shields.io/github/v/release/0kero/omnidl)](https://github.com/0kero/omnidl/releases)
 
-**OmniDL** is a modular, privacy-first Python media downloader shipped as a standalone Windows Desktop app (`OmniDL.exe`), interactive Rich CLI, and UI-agnostic Python service (`OmniDLService`) — covering **>90% of publicly accessible internet media** across **1,800+ platforms**.
+**OmniDL** is a modern, privacy-first media downloader shipped as a **native Windows Desktop App** (powered by Edge WebView2 with zero Electron bloat), an interactive **Rich CLI**, and a UI-agnostic Python service (`OmniDLService`) — supporting **1,800+ websites**, Spotify tracks/playlists, Instagram photo albums & Reels, precision clipping, persistent queues, and WhatsApp-ready MP4 output.
 
 ---
 
-## Download & Run (Windows — No Python Required)
+## Why OmniDL v3.0?
 
-1. Go to [**Releases**](https://github.com/0kero/omnidl/releases) and download the latest `OmniDL-vX.Y.Z-Windows.zip`.
-2. *(Optional)* Verify integrity against `SHA256SUMS.txt` (`Get-FileHash .\OmniDL-*.zip -Algorithm SHA256`).
-3. Extract anywhere and launch **`OmniDL.exe`** — `FFmpeg`, `FFprobe`, `yt-dlp`, and `curl-cffi` are already bundled.
+- **Modern Native Windows App (Zero Electron Bloat):** Built on Windows 11's native Edge WebView2 with **Per-Monitor DPI v2** razor-sharp ClearType typography, native Windows 11 caption color syncing, and **4 calm color palettes** (**Graphite Indigo**, **Carbon Nordic**, **Obsidian Sage**, and **Classic Dark**) in both Dark and Light modes.
+- **Know Before You Download:** Instant auto-inspect on `Ctrl+V` shows a rich thumbnail preview, available resolutions, and **live estimated file size** before you click Download.
+- **WhatsApp & Mobile-Ready Reels:** Automatically detects and converts incompatible VP9/AV1/HEVC/Opus or broken-SAR Reels into universal **`H.264 (yuv420p) + AAC + faststart`** MP4 with exact `9:16` proportions.
+- **100% Local & Privacy-First:** Zero telemetry, zero cloud servers, strict cookie hygiene (optional 1-click **Auto-delete `cookies.txt`** after download), and privacy-redacted rotating logs.
+- **Stays Fresh Automatically:** Weekly or 1-click SHA-256 verified `yt-dlp` engine self-updates directly inside the frozen `OmniDL.exe`, plus automatic GitHub Releases notifications.
 
-> **Windows SmartScreen Note:** Because OmniDL is an independent open-source project without a commercial code-signing certificate, Windows Defender SmartScreen may display *"Windows protected your PC"* on first launch. Click **More info → Run anyway** (or build from source yourself with `python build_desktop.py`).
+---
+
+## Download & Install (Windows — No Python Required)
+
+1. Open [**Releases**](https://github.com/0kero/omnidl/releases) and download either:
+   - **`OmniDL-v3.0.0-Setup.exe`** *(Recommended — per-user installer into `%LOCALAPPDATA%\Programs\OmniDL`, registers in Windows Search, Start Menu, Desktop & Installed Apps with clean uninstall, no admin rights required)*, **or**
+   - **`OmniDL-v3.0.0-Windows.zip`** *(Portable — extract anywhere and launch `OmniDL.exe`)*.
+2. *(Optional)* Verify file integrity against `SHA256SUMS.txt`:
+   ```powershell
+   Get-FileHash .\OmniDL-v3.0.0-Setup.exe -Algorithm SHA256
+   ```
+3. Launch **OmniDL** from Windows Search or your Desktop — `FFmpeg`, `FFprobe`, `yt-dlp`, `curl-cffi`, and the modern WebView2 desktop interface work out of the box!
+
+> **Windows SmartScreen Note:** Because OmniDL is an independent open-source project without a paid code-signing certificate, Windows Defender SmartScreen may show *"Windows protected your PC"* on first launch. Click **More info → Run anyway** (or build locally from source with `python build_desktop.py --install`).
 
 ---
 
@@ -23,14 +39,22 @@
 
 | Area | What OmniDL Does |
 | :--- | :--- |
-| **1,800+ Platforms + Fallbacks** | `yt-dlp[default]` + bundled `curl-cffi` Chrome TLS impersonation + Instagram photo/carousel fallback + Tier-2 HTML5 / OpenGraph / JSON-LD / HLS extractor |
-| **WhatsApp-Ready MP4 & Reels** | Caps at `best` / `4K` / `1440p` / `1080p` / `720p` / `480p` / `360p`; auto-verifies and converts VP9/AV1/HEVC/Opus/broken-SAR Reels to **`H.264 (yuv420p) + AAC + faststart`** with zero `attached_pic` and exact `9:16` aspect ratio |
-| **Audio-Only & Spotify** | Extracts `MP3`, `M4A`, `OPUS`, `FLAC`, `WAV`, or `BEST` with selectable bitrate + cover art; Spotify Tracks, Albums & Public Playlists matched via YouTube Music with full Mutagen tagging (including Opus cover art) |
-| **Instagram Photos & Albums** | Automatically detects photo & multi-slide carousel posts via `curl-cffi`, downloads atomically with retry, and converts WebP to high-quality JPEG |
-| **Visual Clip & Playlist Tools** | Interactive Start/End sliders, `±5s` steppers, quick presets, exact container PTS/duration normalization, and `All` / `Range` / `Pick Videos` playlists with live pre-download size estimation |
-| **Persistent Queue & History** | Thread-safe SQLite (`WAL`) Queue with crash recovery + reorder, searchable SQLite History with 1-click single-record delete (`✕`) & JSON/CSV export |
-| **Self-Updating & Reliable Core** | Weekly/manual SHA-256 verified PyPI `yt-dlp` overlay updates inside frozen `OmniDL.exe`, GitHub Releases app update checker, pre-flight disk-space check, atomic `config.json`, and privacy-redacted rotating logs |
-| **Privacy & Ergonomics** | 100% local, zero telemetry, optional **By Platform** folder sorting, optional **Auto-delete `cookies.txt`**, and full `Ctrl+A/C/V/X/Z` support on Arabic keyboard layouts |
+| **Modern 5-Screen Desktop App** | Dedicated **Download**, **Queue**, **History**, **Settings**, and **System** screens with 4 calm color palettes (including **Classic Dark**), Dark/Light Windows 11 titlebar matching, and 1-click `Open File` / `Open Folder` on completion |
+| **1,800+ Platforms + Fallbacks** | `yt-dlp[default]` + bundled `curl-cffi` TLS impersonation + Instagram photo/carousel fallback + Tier-2 HTML5 / OpenGraph / JSON-LD / HLS direct-stream extractor |
+| **WhatsApp-Ready MP4 & Reels** | Quality chips (`Best` / `4K` / `1440p` / `1080p` / `720p` / `480p` / `360p`); auto-verifies and fixes aspect ratio, codec compatibility, and `faststart` metadata for seamless WhatsApp & mobile playback |
+| **Audio-Only & Spotify** | Extracts `MP3`, `M4A`, `OPUS`, `FLAC`, `WAV`, or `BEST` with bitrate chips (`320`–`128 kbps` / `Best VBR`) + cover art; Spotify Tracks, Albums & Public Playlists matched via YouTube Music with full Mutagen tagging (including Opus cover art) |
+| **Instagram Photos & Albums** | Automatically detects single photos and multi-slide carousel albums via `curl-cffi`, downloads atomically with retries, and converts WebP to crisp JPEG |
+| **Precision Clip & Playlist Tools** | Interactive Start/End sliders, `±5s` steppers, editable `MM:SS`, presets (`First 30s`, `First 1m`, `Last 30s`), accurate container duration normalization, and searchable `All` / `Range` / `Pick Videos` playlists with live size estimation |
+| **Persistent Queue & History** | Thread-safe SQLite (`WAL`) Queue with crash recovery, bulk paste, and `↑`/`↓` reordering; searchable SQLite History with status filters, 1-click single-record delete (`×`), and JSON/CSV export |
+| **Diagnostics & Reliability** | Built-in live `omnidl doctor` System panel, pre-flight disk-space & write checks, atomic `config.json` with strict validation, SHA-256 verified engine updates, and privacy-redacted rotating logs |
+
+### Desktop Keyboard Shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| `Ctrl + V` *(anywhere on Download screen)* | Paste URL & automatically inspect metadata and file size (works on Arabic & English layouts) |
+| `Enter` *(in URL bar)* | Force fresh re-inspection of the current link |
+| `Esc` | Dismiss confirmation dialogs cleanly |
 
 ---
 
@@ -39,7 +63,7 @@
 ```mermaid
 flowchart TD
     CLI["Rich CLI & Wizard (cli.py)"] --> SVC["OmniDLService Facade (service.py)"]
-    GUI["Desktop GUI (gui/)"] --> SVC
+    GUI["Modern Desktop App v3.0 (Edge WebView2 + pywebview)"] --> SVC
     SVC --> ENG["DownloadEngine (engine.py)"]
     SVC --> QM["QueueManager + QueueStore (SQLite WAL)"]
     SVC --> HS["HistoryStore (SQLite WAL)"]
@@ -57,7 +81,7 @@ flowchart TD
 
 ```text
 src/omnidl/
-├── service.py             # UI-agnostic JSON-friendly application controller (v3.0 ready)
+├── service.py             # UI-agnostic JSON-friendly application controller & settings validator
 ├── engine.py              # Core orchestrator (preflight storage, retries, fallbacks, cookie cleanup)
 ├── probe_service.py       # URL probing, metadata normalization & playlist format sampling
 ├── spotify_pipeline.py    # Spotify track/album/playlist -> YouTube Music -> Mutagen pipeline
@@ -78,8 +102,9 @@ src/omnidl/
 ├── config.py              # Atomic lock-protected JSON user configuration
 ├── doctor.py              # Environment & dependency diagnostics
 ├── cli.py                 # Rich CLI & interactive terminal wizard
-├── desktop_entry.py       # Frozen Windows GUI entry point
-└── gui/                   # Modular CustomTkinter desktop GUI package
+├── desktop_entry.py       # Frozen Windows GUI entry point (Edge WebView2 + HiDPI v2)
+├── windows_installer.py   # Per-user native Windows App registration (Installed Apps + Start Menu + App Paths)
+└── webui/                 # Modern v3.0 Edge WebView2 UI (bridge.py, app.py, static HTML/CSS/JS)
 ```
 
 </details>
@@ -89,30 +114,30 @@ src/omnidl/
 ## CLI Quick Start (Python 3.10+)
 
 ```powershell
-# Install from source (with GUI & dev tools)
+# Install from source (with Desktop GUI & dev tools)
 pip install -e ".[dev,gui]"
 python -m omnidl doctor --bootstrap-ffmpeg
 
-# Launch Desktop GUI or interactive wizard
+# Launch Modern Desktop GUI or interactive CLI wizard
 python -m omnidl gui
 python -m omnidl
 
 # Direct downloads
-python -m omnidl "https://www.youtube.com/watch?v=..."                    # Best compatible MP4
-python -m omnidl "https://www.youtube.com/watch?v=..." -a                 # Audio only (MP3 + cover art)
-python -m omnidl "https://open.spotify.com/track/..." -a --audio-bitrate 320
-python -m omnidl "https://youtu.be/..." -q 1080p --subs --by-platform     # 1080p + subs in YouTube/
-python -m omnidl "https://youtu.be/..." --clip 00:30-01:45                # Exact clipped section
-python -m omnidl "https://youtube.com/playlist?list=..." --playlist --playlist-items 1-5
-python -m omnidl "https://www.instagram.com/reel/..." --cookies cookies.txt --delete-cookies
+python -m omnidl "https://www.youtube.com/watch?v=SampleVid01"                   # Best compatible MP4
+python -m omnidl "https://www.youtube.com/watch?v=SampleVid01" -a                # Audio only (MP3 + cover art)
+python -m omnidl "https://open.spotify.com/track/SampleTrack01" -a --audio-bitrate 320
+python -m omnidl "https://youtu.be/SampleVid01" -q 1080p --subs --by-platform    # 1080p + subs in YouTube/
+python -m omnidl "https://youtu.be/SampleVid01" --clip 00:30-01:45               # Exact clipped section
+python -m omnidl "https://youtube.com/playlist?list=PLSampleList123" --playlist --playlist-items 1-5
+python -m omnidl "https://www.instagram.com/reel/SamplePost12345/" --cookies cookies.txt --delete-cookies
 
 # Utilities
-python -m omnidl inspect "https://youtu.be/..."                           # Preview formats & sizes
-python -m omnidl batch links.txt -a -o D:\Music                           # Batch download
-python -m omnidl history --search "lecture"                               # Search SQLite history
-python -m omnidl history --delete 42                                      # Delete single record
-python -m omnidl update                                                   # Update yt-dlp & check app release
-python -m omnidl doctor                                                   # Environment diagnostics
+python -m omnidl inspect "https://youtu.be/SampleVid01"                          # Preview formats & sizes
+python -m omnidl batch links.txt -a -o D:\Music                                  # Batch download
+python -m omnidl history --search "lecture"                                      # Search SQLite history
+python -m omnidl history --delete 42                                             # Delete single record
+python -m omnidl update                                                          # Update yt-dlp & check app release
+python -m omnidl doctor                                                          # Environment diagnostics
 ```
 
 ---
@@ -120,12 +145,12 @@ python -m omnidl doctor                                                   # Envi
 ## Development, Tests & Building
 
 ```powershell
-# Lint & run automated test suite with coverage
+# Lint & run automated test suite with coverage gate
 python -m ruff check .
-python -m pytest --cov=omnidl --cov-report=term-missing -q
+python -m pytest --cov=omnidl --cov-report=term-missing --cov-fail-under=68 -q
 
-# Build standalone dist/OmniDL/OmniDL.exe (with bundled FFmpeg, FFprobe & curl-cffi)
-python build_desktop.py
+# Build & install OmniDL v3.0 as a native Windows App (%LOCALAPPDATA%\Programs\OmniDL)
+python build_desktop.py --install
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md), [CHANGELOG.md](CHANGELOG.md), and [SECURITY.md](SECURITY.md) for development rules, release history, and security guarantees.
@@ -133,7 +158,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md), [CHANGELOG.md](CHANGELOG.md), and [SECUR
 ---
 
 ## Privacy, Disclaimer & License
+
 - **100% Local & Privacy-First**: No telemetry, no analytics, and no third-party servers. Optional cookies are only sent directly to the target site you request and are never persisted in config or queue databases.
 - **No DRM Bypass**: DRM-encrypted streams (Netflix, Disney+, Widevine-protected Spotify streams, etc.) are never decrypted or bypassed. Spotify URLs strictly perform public metadata lookup and match against publicly available audio on YouTube / YouTube Music.
 - **Legal Disclaimer**: OmniDL is intended for **personal, educational, and archival use only** (such as downloading content you own, Creative Commons media, or content you have permission to save). Users are solely responsible for complying with applicable copyright laws and the Terms of Service of any website they access.
-- **License**: Released under the [MIT License](LICENSE). Built on open-source projects including `yt-dlp`, `FFmpeg`, `CustomTkinter`, `mutagen`, and `curl-cffi`.
+- **License**: Released under the [MIT License](LICENSE). Built on open-source projects including `yt-dlp`, `FFmpeg`, `pywebview`, `mutagen`, and `curl-cffi`.

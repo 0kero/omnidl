@@ -289,7 +289,7 @@ def build_parser(cfg: UserConfig | None = None) -> argparse.ArgumentParser:
     _add_common_download_flags(batch_parser, cfg)
 
     # gui
-    subparsers.add_parser("gui", help="Launch the modern dark-mode Desktop GUI.")
+    subparsers.add_parser("gui", help="Launch the modern Edge WebView2 Desktop GUI.")
 
     # doctor
     doc_parser = subparsers.add_parser("doctor", help="Check system dependencies and FFmpeg status.")
@@ -870,9 +870,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_history(args)
 
     if args.command == "gui":
-        from .gui import launch_gui
+        from .webui import launch_modern_gui
 
-        launch_gui()
+        launch_modern_gui()
         return 0
 
     if args.command == "inspect":

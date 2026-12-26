@@ -37,6 +37,7 @@ def _ensure_ffmpeg_binaries() -> tuple[Path, Path | None]:
 
 def _run_pyinstaller(ico_path: Path) -> Path:
     entry = SRC / "omnidl" / "desktop_entry.py"
+    webui_static = SRC / "omnidl" / "webui" / "static"
     cmd = [
         sys.executable,
         "-m",
@@ -53,8 +54,14 @@ def _run_pyinstaller(ico_path: Path) -> Path:
         str(SRC),
         "--add-data",
         f"{ASSETS}{os.pathsep}assets",
-        "--collect-data",
-        "customtkinter",
+        "--add-data",
+        f"{webui_static}{os.pathsep}omnidl/webui/static",
+        "--collect-all",
+        "webview",
+        "--collect-all",
+        "pythonnet",
+        "--collect-all",
+        "clr_loader",
         "--collect-data",
         "certifi",
         "--collect-data",
@@ -65,6 +72,10 @@ def _run_pyinstaller(ico_path: Path) -> Path:
         "yt_dlp",
         "--collect-submodules",
         "omnidl",
+        "--hidden-import",
+        "bottle",
+        "--hidden-import",
+        "proxy_tools",
         "--hidden-import",
         "mutagen",
         "--hidden-import",
@@ -77,6 +88,10 @@ def _run_pyinstaller(ico_path: Path) -> Path:
         "packaging.version",
         "--hidden-import",
         "sqlite3",
+        "--exclude-module",
+        "tkinter",
+        "--exclude-module",
+        "customtkinter",
         "--exclude-module",
         "matplotlib",
         "--exclude-module",
@@ -199,7 +214,25 @@ def main() -> int:
         action="store_true",
         help="Only (re)create Desktop & Start Menu shortcuts for an existing build.",
     )
+    parser.add_argument(
+        "--install",
+        action="store_true",
+        help="Install OmniDL into %%LOCALAPPDATA%%\\Programs\\OmniDL and register as a native Windows App.",
+    )
+    parser.add_argument(
+        "--install-only",
+        action="store_true",
+        help="Install an already-built dist/OmniDL bundle as a native Windows App without rebuilding.",
+    )
     args = parser.parse_args()
+
+    if args.install_only:
+        sys.path.insert(0, str(SRC))
+        from omnidl.windows_installer import install_windows_app
+
+        installed = install_windows_app(DIST_APP)
+        print(f"\nInstalled OmniDL Windows App -> {installed}")
+        return 0
 
     if args.shortcuts_only:
         exe_path = DIST_APP / "OmniDL.exe"
@@ -212,6 +245,14 @@ def main() -> int:
     ffmpeg_path, ffprobe_path = _ensure_ffmpeg_binaries()
     exe_path = _run_pyinstaller(ico_path)
     _bundle_ffmpeg(ffmpeg_path, ffprobe_path)
+
+    if args.install:
+        sys.path.insert(0, str(SRC))
+        from omnidl.windows_installer import install_windows_app
+
+        installed = install_windows_app(DIST_APP)
+        print(f"\nInstalled OmniDL Windows App -> {installed}")
+        return 0
 
     if not args.skip_shortcuts:
         create_shortcuts(exe_path)

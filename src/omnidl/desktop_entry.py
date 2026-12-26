@@ -19,10 +19,14 @@ def _ensure_std_streams() -> None:
 
 
 def _set_windows_app_id() -> None:
-    """Assign an explicit AppUserModelID so Windows Taskbar displays the OmniDL icon."""
+    """Assign AppUserModelID and Per-Monitor DPI Awareness v2 for razor-sharp fonts on Win11."""
     if sys.platform == "win32":
         with contextlib.suppress(Exception):
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("OmniDL.Desktop.App.1")
+            ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+        with contextlib.suppress(Exception):
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        with contextlib.suppress(Exception):
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("OmniDL.Desktop.App.3")
 
 
 def _show_fatal_dialog(message: str) -> None:
@@ -47,12 +51,13 @@ def main() -> int:
         from omnidl.updater import activate_engine_overlay
 
         configure_logging()
-        logging.getLogger("omnidl").info("Launching OmniDL desktop application.")
+        logging.getLogger("omnidl").info("Launching OmniDL v3.0 desktop application.")
         activate_engine_overlay()
         resolve_and_expose_ffmpeg(auto_fetch=False)
-        from omnidl.gui import launch_gui
 
-        launch_gui()
+        from omnidl.webui import launch_modern_gui
+
+        launch_modern_gui()
         return 0
     except Exception:
         tb = traceback.format_exc()

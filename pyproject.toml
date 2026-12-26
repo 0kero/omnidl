@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "omnidl"
-version = "2.9.9"
+version = "3.0.0"
 description = "Universal Python video, audio, Spotify & Instagram media downloader with Windows Desktop GUI, CLI, Clipping, Playlists, Queue & History."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -30,7 +30,7 @@ Releases = "https://github.com/0kero/omnidl/releases"
 
 [project.optional-dependencies]
 gui = [
-    "customtkinter>=5.2",
+    "pywebview>=5.0",
     "pillow>=10.0",
 ]
 build = [
@@ -48,6 +48,9 @@ omnidl = "omnidl.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+"omnidl.webui" = ["static/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
@@ -55,7 +58,8 @@ addopts = "-ra"
 [tool.coverage.run]
 source = ["omnidl"]
 omit = [
-    "**/omnidl/gui/*",
+    "**/omnidl/webui/app.py",
+    "**/omnidl/windows_installer.py",
     "**/omnidl/desktop_entry.py",
     "**/omnidl/__main__.py",
 ]

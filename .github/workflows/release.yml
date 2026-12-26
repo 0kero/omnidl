@@ -27,26 +27,63 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev,gui,build]"
 
-      - name: Lint & test before packaging
+      - name: Lint & test with coverage gate before packaging
         shell: pwsh
         run: |
           python -m ruff check .
-          python -m pytest -q
+          python -m pytest --cov=omnidl --cov-report=term --cov-fail-under=68 -q
 
       - name: Build standalone Windows bundle (OmniDL.exe + FFmpeg)
         shell: pwsh
         run: python build_desktop.py --skip-shortcuts
 
-      - name: Package ZIP and generate SHA256SUMS.txt
+      - name: Verify packaged bundle integrity
+        shell: pwsh
+        run: |
+          $required = @(
+            "dist\OmniDL\OmniDL.exe",
+            "dist\OmniDL\bin\ffmpeg.exe",
+            "dist\OmniDL\bin\ffprobe.exe",
+            "dist\OmniDL\_internal\omnidl\webui\static\index.html",
+            "dist\OmniDL\_internal\omnidl\webui\static\styles.css",
+            "dist\OmniDL\_internal\omnidl\webui\static\app.js"
+          )
+          foreach ($f in $required) {
+            if (-not (Test-Path $f)) {
+              Write-Error "Missing required release artifact: $f"
+              exit 1
+            }
+          }
+          Write-Host "All required bundle files verified."
+
+      - name: Package Portable ZIP, Inno Setup Installer, and SHA256SUMS.txt
         shell: pwsh
         run: |
           $tag = "${{ github.ref_name }}"
-          if (-not $tag -or $tag -eq "main") { $tag = "dev" }
-          $zipName = "OmniDL-$tag-Windows.zip"
+          if (-not $tag -or $tag -eq "main") { $tag = "v3.0.0-dev" }
+          $ver = $tag.TrimStart("v")
           New-Item -ItemType Directory -Force -Path release_artifacts | Out-Null
+
+          $zipName = "OmniDL-$tag-Windows.zip"
           Compress-Archive -Path "dist\OmniDL" -DestinationPath "release_artifacts\$zipName" -Force
-          $hash = (Get-FileHash "release_artifacts\$zipName" -Algorithm SHA256).Hash.ToLower()
-          "$hash  $zipName" | Out-File -FilePath "release_artifacts\SHA256SUMS.txt" -Encoding ascii
+
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (Test-Path $iscc) {
+            & $iscc "/DMyAppVersion=$ver" "installer\omnidl.iss"
+            if ($LASTEXITCODE -ne 0) {
+              Write-Error "Inno Setup compiler failed with exit code $LASTEXITCODE"
+              exit $LASTEXITCODE
+            }
+          } else {
+            Write-Warning "Inno Setup (ISCC.exe) not found; skipping Setup.exe."
+          }
+
+          $checksumLines = @()
+          Get-ChildItem "release_artifacts" -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | Sort-Object Name | ForEach-Object {
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            $checksumLines += "$h  $($_.Name)"
+          }
+          $checksumLines | Out-File -FilePath "release_artifacts\SHA256SUMS.txt" -Encoding ascii
           Get-Content "release_artifacts\SHA256SUMS.txt"
 
       - name: Publish GitHub Release
@@ -55,5 +92,6 @@ jobs:
         with:
           generate_release_notes: true
           files: |
+            release_artifacts/*.exe
             release_artifacts/*.zip
             release_artifacts/SHA256SUMS.txt

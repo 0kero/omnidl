@@ -12,6 +12,7 @@ from .config import UserConfig, load_config, save_config
 from .doctor import run_doctor
 from .engine import DownloadEngine, preflight_storage_check
 from .ffmpeg_resolver import resolve_and_expose_ffmpeg
+from .format_selector import parse_rate_limit
 from .history import HistoryEntry, HistoryStore
 from .logging_setup import get_log_file_path
 from .models import (
@@ -124,7 +125,7 @@ class OmniDLService:
     def __init__(
         self,
         *,
-        app_version: str = "2.9.9",
+        app_version: str = "3.0.0",
         config_path: Path | None = None,
         history_store: HistoryStore | None = None,
         queue_store: QueueStore | None = None,
@@ -178,11 +179,54 @@ class OmniDLService:
     def update_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
         cfg = load_config(self._config_path)
         valid_fields = set(UserConfig.__dataclass_fields__.keys())
+        valid_themes = {"dark", "light"}
+        valid_palettes = {"indigo", "nordic", "sage", "onyx"}
+        valid_proxy_schemes = ("http://", "https://", "socks4://", "socks4a://", "socks5://", "socks5h://")
         for key, value in patch.items():
             if key not in valid_fields:
                 raise ValueError(f"Unknown setting '{key}'.")
             if key == "default_subtitle_langs" and isinstance(value, str):
                 value = [x.strip() for x in value.split(",") if x.strip()] or ["en"]
+            elif key == "theme":
+                clean_theme = str(value or "").strip().lower()
+                if clean_theme not in valid_themes:
+                    raise ValueError(f"Invalid theme '{value}'. Choose 'dark' or 'light'.")
+                value = clean_theme
+            elif key == "palette":
+                clean_palette = str(value or "").strip().lower()
+                if clean_palette not in valid_palettes:
+                    raise ValueError(
+                        f"Invalid palette '{value}'. Choose one of: indigo, nordic, sage, onyx."
+                    )
+                value = clean_palette
+            elif key == "concurrent_fragments":
+                try:
+                    n_frag = int(value)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("Concurrent fragments must be an integer between 1 and 16.") from exc
+                if not (1 <= n_frag <= 16):
+                    raise ValueError("Concurrent fragments must be between 1 and 16.")
+                value = n_frag
+            elif key == "default_rate_limit":
+                raw_rl = str(value).strip() if value is not None else ""
+                if raw_rl:
+                    parse_rate_limit(raw_rl)
+                    value = raw_rl
+                else:
+                    value = None
+            elif key == "default_proxy":
+                raw_proxy = str(value).strip() if value is not None else ""
+                if raw_proxy:
+                    if not raw_proxy.lower().startswith(valid_proxy_schemes):
+                        raise ValueError(
+                            "Proxy URL must start with http://, https://, socks4://, or socks5://."
+                        )
+                    value = raw_proxy
+                else:
+                    value = None
+            elif key == "cookies_from_browser":
+                raw_browser = str(value).strip().lower() if value is not None else ""
+                value = raw_browser or None
             setattr(cfg, key, value)
         save_config(cfg, self._config_path)
         self._config = cfg
@@ -245,8 +289,7 @@ class OmniDLService:
             audio_bitrate=audio_bitrate,
             compat_mp4=compat_mp4,
             clip=ClipRange.parse(clip_spec) if clip_spec else None,
-            allow_playlist=allow_playlist,
-            playlist_items=playlist_items,
+            playlist_items=playlist_items if allow_playlist else None,
         )
         return asdict(est)
 
@@ -274,6 +317,14 @@ class OmniDLService:
         if not isinstance(sub_langs, list) or not sub_langs:
             sub_langs = list(cfg.default_subtitle_langs)
 
+        if "cookies_from_browser" in payload:
+            raw_browser = payload["cookies_from_browser"]
+            cookies_browser = (
+                str(raw_browser).strip().lower() or None if raw_browser is not None else None
+            )
+        else:
+            cookies_browser = cfg.cookies_from_browser
+
         return DownloadRequest(
             url=url,
             mode=mode,
@@ -295,7 +346,7 @@ class OmniDLService:
             embed_metadata=bool(payload.get("embed_metadata", cfg.embed_metadata)),
             clip=clip_obj,
             sponsorblock=payload.get("sponsorblock"),
-            cookies_from_browser=payload.get("cookies_from_browser") or cfg.cookies_from_browser,
+            cookies_from_browser=cookies_browser,
             cookies_file=cookies_path,
             auto_delete_cookies_file=bool(
                 payload.get("auto_delete_cookies_file", False) if cookies_path else False

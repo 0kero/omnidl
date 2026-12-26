@@ -2,6 +2,30 @@
 
 All notable changes to **OmniDL** are documented in this file.
 
+## [3.0.0] — 2026-12-26 (The Modern Desktop UI & Native Windows App Era)
+### Added
+- **Modern Edge WebView2 Desktop UI (`src/omnidl/webui/`)**: Complete redesign powered by `pywebview` (Windows 11 Edge WebView2) over `OmniDLService` with zero Electron bloat:
+  - **5 Dedicated Screens**: **Download**, **Queue**, **History**, **Settings**, and **System & Updates**.
+  - **4 Calm Color Palettes** selectable live in Settings (**Graphite Indigo**, **Carbon Nordic**, **Obsidian Sage**, and **Classic Dark**) across Dark & Light modes, synced seamlessly with the native Windows 11 titlebar (`DWMWA_USE_IMMERSIVE_DARK_MODE` + `DWMWA_CAPTION_COLOR`).
+  - **Razor-Sharp Windows 11 Typography**: Enabled Per-Monitor DPI Awareness v2 (`SetProcessDpiAwarenessContext(-4)`) and native Windows ClearType rendering (`Segoe UI Variable Text`).
+  - **Smart Empty State & Rich Thumbnail Preview Card** with live estimated file size badge and 1-click Quality / Audio Format / Bitrate chips.
+  - **Global `Ctrl+V` Auto-Inspect** (native Arabic & English keyboard support), instant `Open File` / `Open Folder` quick buttons on completion, and collapsible Activity Log drawer with Copy.
+  - **Precision Clip Panel** (`-5s` / editable `MM:SS` / `+5s` + sliders + presets) & **Searchable Playlist Panel** (`All` / `Range` / `Pick Videos`).
+  - **Queue Reordering (`↑` / `↓`)** with bulk-add rejected-URL reporting, **History Status Filters + JSON/CSV Export + 1-Click Single Delete**, **Full Validated Graphical Settings**, and **Live `omnidl doctor` Diagnostics + Log Viewer**.
+  - Custom in-app Confirm Modals (`Esc` & backdrop dismissible) and Toast notifications.
+- **Native Per-User Windows App Installation (`windows_installer.py` & `build_desktop.py --install`)**:
+  - Installs into `%LOCALAPPDATA%\Programs\OmniDL\` (no admin rights required) with pre-delete file-lock detection, PowerShell single-quote escaping, and registration in **Windows Search**, **Start Menu**, **Desktop**, **`Win+R` App Paths**, and **Windows Settings → Installed Apps** with clean uninstall.
+- **Automated Windows Setup Installer (`installer/omnidl.iss`)**: GitHub Releases now enforce coverage & bundle integrity verification and publish **`OmniDL-vX.Y.Z-Setup.exe`** (Inno Setup 6 with `AppMutex` + `CloseApplications=yes` + legacy Uninstall key cleanup) alongside portable `OmniDL-vX.Y.Z-Windows.zip` and `SHA256SUMS.txt`.
+
+### Fixed
+- **Packaging (`pyproject.toml`)**: Added `[tool.setuptools.package-data]` for `omnidl.webui/static/*` so non-editable wheel installations (`pip install .`) always include all WebUI assets.
+- **WebUI & Service Reliability**: Fixed sticky `cookies_from_browser` persistence when resetting back to `None`, added monotonic `inspectSeq` race-condition protection, prevented duplicate `init()` listener registration, fixed Clip End slider clamping on videos longer than 10 minutes, added auth-aware bounded (64-entry) probe caching with `force_refresh`, added 80ms IPC progress throttling, and added strict input validation in `OmniDLService.update_settings()`.
+
+### Removed
+- Removed legacy `CustomTkinter` / `Tkinter` GUI (`src/omnidl/gui/`) and excluded `tkinter` from PyInstaller bundles (reducing bundle size by ~15–20 MB; preserved in Git tag `v2.9.9`).
+
+---
+
 ## [2.9.9] — 2026-12-26 (The Golden Core Release)
 ### Added
 - **UI-Agnostic Application Facade (`src/omnidl/service.py`)**: `OmniDLService` provides a clean JSON-ready controller wrapping probing, downloading, queue, history, config, diagnostics, and updates — ready for the v3.0.0 modern UI era.

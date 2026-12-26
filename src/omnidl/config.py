@@ -25,6 +25,8 @@ def get_config_path() -> Path:
 @dataclass
 class UserConfig:
     output_dir: str = ""
+    theme: str = "dark"
+    palette: str = "indigo"
     organize_by_platform: bool = False
     default_mode: str = DownloadMode.VIDEO.value
     default_quality: str = VideoQuality.BEST.value

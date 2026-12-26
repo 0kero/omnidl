@@ -5,12 +5,17 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
 *.egg-info/
 .eggs/
 
-# PyInstaller build artifacts
+# PyInstaller & release build artifacts
 build/
 dist/
+release_artifacts/
 *.spec
 
 # Virtual environments
