@@ -247,6 +247,8 @@ class DownloadResult:
     elapsed_seconds: float = 0.0
     error_category: str | None = None
     error_message: str | None = None
+    warning_message: str | None = None
+    failed_items: list[str] = field(default_factory=list)
     suggestion: str | None = None
     skipped: bool = False
 

@@ -37,7 +37,7 @@ def run_spotify_download(
     apply_tags_fn: Callable[..., bool] = apply_spotify_tags,
     download_cover_fn: Callable[..., bytes | None] = _download_cover_bytes,
 ) -> DownloadResult:
-    """Resolve public Spotify metadata, match audio on YouTube, download, and write ID3/MP4/FLAC tags."""
+    """Resolve Spotify metadata, match audio on YouTube, download, and write ID3/MP4/FLAC tags."""
     try:
         on_progress(ProgressEvent(status="probing", message="Reading Spotify metadata..."))
         collection = fetch_metadata_fn(url, proxy=request.proxy)
@@ -82,6 +82,7 @@ def run_spotify_download(
 
     cover_cache: dict[str, bytes | None] = {}
     saved_files: list[Path] = []
+    failed_tracks: list[str] = []
     last_download_error: OmniDLError | None = None
     total_tracks = len(tracks)
 
@@ -124,6 +125,7 @@ def run_spotify_download(
             yt_url = None
 
         if not yt_url:
+            failed_tracks.append(f"{track.display_name} (no YouTube match)")
             continue
 
         safe_stem = sanitize_filename(track.display_name, max_length=140)
@@ -168,6 +170,7 @@ def run_spotify_download(
             return failure_result_fn(url, request, "Spotify", started, out)
         if isinstance(out, OmniDLError):
             last_download_error = out
+            failed_tracks.append(f"{track.display_name} ({out.category})")
             continue
         if isinstance(out, DownloadResult) and out.success and out.output_files:
             cover_bytes = None
@@ -185,6 +188,8 @@ def run_spotify_download(
                         cover_bytes=cover_bytes if request.embed_thumbnail else None,
                     )
                 saved_files.append(file_path)
+        else:
+            failed_tracks.append(f"{track.display_name} (download failed)")
 
     if not saved_files:
         if last_download_error is not None:
@@ -201,12 +206,22 @@ def run_spotify_download(
             suggestion="Verify the link is public and your internet connection can reach YouTube.",
         )
 
+    succeeded_tracks = max(0, total_tracks - len(failed_tracks))
+    warning_msg: str | None = None
+    if failed_tracks:
+        preview = ", ".join(failed_tracks[:5])
+        more = f" (+{len(failed_tracks) - 5} more)" if len(failed_tracks) > 5 else ""
+        warning_msg = (
+            f"Downloaded {succeeded_tracks} of {total_tracks} Spotify tracks "
+            f"({len(failed_tracks)} failed): {preview}{more}"
+        )
+
     on_progress(
         ProgressEvent(
             status="finished",
             percent=100.0,
             filename=saved_files[0].name,
-            message=f"Saved {len(saved_files)} Spotify track(s).",
+            message=warning_msg or f"Saved {len(saved_files)} Spotify track(s).",
         )
     )
     return DownloadResult(
@@ -218,4 +233,6 @@ def run_spotify_download(
         output_files=saved_files,
         extractor_used="omnidl-spotify+youtube",
         elapsed_seconds=time.monotonic() - started,
+        warning_message=warning_msg,
+        failed_items=failed_tracks,
     )

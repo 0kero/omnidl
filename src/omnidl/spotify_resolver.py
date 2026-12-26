@@ -276,7 +276,7 @@ def _paginate_spotify_playlist(
     proxy: str | None = None,
     max_tracks: int = 2000,
 ) -> None:
-    """Fetch tracks beyond Spotify's 100-item embed page cap using public web API pagination."""
+    """Attempt public Spotify API pagination beyond the 100-item embed page cap."""
     token = access_token
     if not token:
         try:
@@ -295,18 +295,29 @@ def _paginate_spotify_playlist(
     if not token:
         if len(collection.tracks) >= 100:
             collection.truncated_limit_note = (
-                "Spotify's public embed returns the first 100 tracks only without an active API token."
+                "Only the first 100 tracks were extracted — Spotify caps public playlist embeds at 100 tracks."
             )
         return
 
-    offset = len(collection.tracks)
+    next_url: str | None = (
+        f"https://api.spotify.com/v1/playlists/{collection.spotify_id}/items"
+        f"?offset={len(collection.tracks)}&limit=100"
+    )
+    fallback_tracks_url = (
+        f"https://api.spotify.com/v1/playlists/{collection.spotify_id}/tracks"
+        f"?offset={len(collection.tracks)}&limit=100"
+    )
+    tried_fallback_endpoint = False
     try:
-        while offset < max_tracks:
-            api_url = (
-                f"https://api.spotify.com/v1/playlists/{collection.spotify_id}/tracks"
-                f"?offset={offset}&limit=100"
-            )
-            page = _fetch_spotify_json_with_token(api_url, token, proxy=proxy)
+        while next_url and len(collection.tracks) < max_tracks:
+            try:
+                page = _fetch_spotify_json_with_token(next_url, token, proxy=proxy)
+            except Exception:
+                if not tried_fallback_endpoint and next_url != fallback_tracks_url:
+                    tried_fallback_endpoint = True
+                    next_url = fallback_tracks_url
+                    continue
+                raise
             total = page.get("total")
             if isinstance(total, int) and total > 0:
                 collection.total_track_count = total
@@ -315,7 +326,11 @@ def _paginate_spotify_playlist(
                 break
             added_this_page = 0
             for entry in items:
-                track_obj = entry.get("track") if isinstance(entry, dict) else None
+                track_obj = (
+                    (entry.get("track") or entry.get("item"))
+                    if isinstance(entry, dict)
+                    else None
+                )
                 if not isinstance(track_obj, dict):
                     continue
                 t_title = str(track_obj.get("name") or "").strip()
@@ -355,8 +370,9 @@ def _paginate_spotify_playlist(
                     )
                 )
                 added_this_page += 1
-            offset += len(items)
-            if not page.get("next") or added_this_page == 0:
+            raw_next = page.get("next")
+            next_url = str(raw_next).strip() if isinstance(raw_next, str) and raw_next.strip() else None
+            if added_this_page == 0:
                 break
         if (
             collection.total_track_count
@@ -368,11 +384,16 @@ def _paginate_spotify_playlist(
     except Exception:
         if len(collection.tracks) >= 100:
             collection.truncated_limit_note = (
-                "Spotify's public embed returned the first 100 tracks only (API pagination unavailable)."
+                "Only the first 100 tracks were extracted — Spotify caps public playlist embeds at 100 tracks."
             )
 
 
-def _http_get_text(url: str, *, proxy: str | None = None, timeout: float = 15.0) -> tuple[str, str]:
+def _http_get_text(
+    url: str,
+    *,
+    proxy: str | None = None,
+    timeout: float = 15.0,
+) -> tuple[str, str]:
     ssl_ctx = ssl.create_default_context(cafile=certifi.where())
     handlers: list[urllib.request.BaseHandler] = [urllib.request.HTTPSHandler(context=ssl_ctx)]
     if proxy:
@@ -391,7 +412,11 @@ def _http_get_text(url: str, *, proxy: str | None = None, timeout: float = 15.0)
     return final_url, body
 
 
-def fetch_spotify_metadata(url: str, *, proxy: str | None = None) -> SpotifyCollection:
+def fetch_spotify_metadata(
+    url: str,
+    *,
+    proxy: str | None = None,
+) -> SpotifyCollection:
     """Resolve public Spotify track, album, or playlist metadata without an API key."""
     parsed = parse_spotify_url(url)
     if parsed is None:

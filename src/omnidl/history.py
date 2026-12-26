@@ -150,7 +150,7 @@ class HistoryStore:
                     size_bytes,
                     round(result.elapsed_seconds, 2),
                     result.extractor_used,
-                    result.error_message,
+                    result.error_message or result.warning_message,
                 ),
             )
             return int(cur.lastrowid or 0)

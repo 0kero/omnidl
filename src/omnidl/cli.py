@@ -170,6 +170,11 @@ def _add_common_download_flags(parser: argparse.ArgumentParser, cfg: UserConfig)
         help="Download and embed subtitles (video mode).",
     )
     enh_group.add_argument(
+        "--no-subs",
+        action="store_true",
+        help="Disable subtitles even when enabled in persistent settings.",
+    )
+    enh_group.add_argument(
         "--sub-langs",
         default=",".join(cfg.default_subtitle_langs),
         help=f"Comma-separated subtitle language codes (default: {','.join(cfg.default_subtitle_langs)}).",
@@ -250,7 +255,7 @@ def build_parser(cfg: UserConfig | None = None) -> argparse.ArgumentParser:
         epilog=(
             "Examples:\n"
             "  omnidl                                  Launch interactive wizard\n"
-            "  omnidl https://youtu.be/dQw4w9WgXcQ     Download video (best compatible MP4)\n"
+            "  omnidl https://youtu.be/SampleVid01     Download video (best compatible MP4)\n"
             "  omnidl https://youtu.be/... -a          Download audio only (MP3 + cover art)\n"
             "  omnidl https://tiktok.com/... -q 1080p  Cap video resolution at 1080p\n"
             "  omnidl inspect https://...              Preview formats & metadata\n"
@@ -275,7 +280,7 @@ def build_parser(cfg: UserConfig | None = None) -> argparse.ArgumentParser:
     insp_parser.add_argument("--playlist", action="store_true", help="Inspect full playlist entries.")
     insp_parser.add_argument("--cookies-from-browser", choices=BROWSERS, default=cfg.cookies_from_browser)
     insp_parser.add_argument("--cookies", type=Path, default=None)
-    insp_parser.add_argument("--proxy", default=None)
+    insp_parser.add_argument("--proxy", default=cfg.default_proxy)
 
     # batch
     batch_parser = subparsers.add_parser(
@@ -362,12 +367,16 @@ def _request_from_args(args: argparse.Namespace, cfg: UserConfig, url: str = "")
         filename_template=args.template,
         allow_playlist=bool(args.playlist),
         playlist_items=args.playlist_items,
-        subtitles=bool(args.subs),
+        subtitles=(
+            True
+            if args.subs
+            else (False if getattr(args, "no_subs", False) else cfg.default_subtitles)
+        ),
         subtitle_langs=sub_langs,
         embed_thumbnail=(not args.no_thumbnail) and cfg.embed_thumbnail,
         embed_metadata=(not args.no_metadata) and cfg.embed_metadata,
         clip=clip,
-        sponsorblock=args.sponsorblock,
+        sponsorblock=args.sponsorblock if args.sponsorblock is not None else cfg.sponsorblock,
         cookies_from_browser=args.cookies_from_browser,
         cookies_file=args.cookies,
         auto_delete_cookies_file=bool(getattr(args, "delete_cookies", False)),
@@ -454,6 +463,26 @@ def _render_result(result: DownloadResult) -> None:
             _get_console().print(f"[yellow]Skipped (already in archive):[/yellow] {result.url}")
             return
         files_text = "\n".join(f"  • {p}" for p in result.output_files) or "  (Saved to output folder)"
+        if result.warning_message:
+            missing_lines = ""
+            if result.failed_items:
+                missing_lines = "\n[bold yellow]Missing Items:[/bold yellow]\n" + "\n".join(
+                    f"  - {item}" for item in result.failed_items[:15]
+                )
+                if len(result.failed_items) > 15:
+                    missing_lines += f"\n  ... and {len(result.failed_items) - 15} more"
+            _get_console().print(
+                Panel(
+                    f"[bold yellow]Partial Download Complete[/bold yellow] ({result.elapsed_seconds:.1f}s via {result.extractor_used})\n"
+                    f"[bold]Title:[/bold] {result.title or 'Media'}\n"
+                    f"[bold]Platform:[/bold] {result.platform}  |  [bold]Mode:[/bold] {result.mode.value}\n"
+                    f"[bold yellow]Notice:[/bold yellow] {result.warning_message}"
+                    f"{missing_lines}\n"
+                    f"[bold]Saved Files:[/bold]\n{files_text}",
+                    border_style="yellow",
+                )
+            )
+            return
         _get_console().print(
             Panel(
                 f"[bold green]Download Complete[/bold green] ({result.elapsed_seconds:.1f}s via {result.extractor_used})\n"
@@ -673,8 +702,11 @@ def _cmd_config(args: argparse.Namespace) -> int:
             "auto_update_engine",
             "organize_by_platform",
             "check_app_updates",
+            "default_subtitles",
+            "short_video_best_quality",
         }
         int_fields = {"concurrent_fragments"}
+        float_fields = {"last_update_check_ts", "last_app_update_check_ts"}
         list_fields = {"default_subtitle_langs"}
         for pair in args.set_pairs:
             if "=" not in pair:
@@ -690,10 +722,25 @@ def _cmd_config(args: argparse.Namespace) -> int:
             if key in bool_fields:
                 setattr(cfg, key, val.lower() in ("1", "true", "yes", "on"))
             elif key in int_fields:
-                setattr(cfg, key, int(val))
+                n_val = int(val)
+                if key == "concurrent_fragments" and not (1 <= n_val <= 16):
+                    console.print("[red]concurrent_fragments must be between 1 and 16.[/red]")
+                    return 2
+                setattr(cfg, key, n_val)
+            elif key in float_fields:
+                setattr(cfg, key, float(val))
             elif key in list_fields:
                 parsed_list = [item.strip() for item in val.split(",") if item.strip()]
                 setattr(cfg, key, parsed_list or ["en"])
+            elif key == "sponsorblock":
+                sb = val.lower()
+                if sb in ("none", "null", "off", ""):
+                    setattr(cfg, key, None)
+                elif sb in ("mark", "remove"):
+                    setattr(cfg, key, sb)
+                else:
+                    console.print("[red]sponsorblock must be 'off', 'mark', or 'remove'.[/red]")
+                    return 2
             elif val.lower() in ("none", "null", ""):
                 setattr(cfg, key, None)
             else:
