@@ -1,4 +1,4 @@
-"""UI-agnostic application service facade for OmniDL (CLI, Desktop GUI, and v3.0 WebView2/API)."""
+"""UI-agnostic application service facade for OmniDL (CLI, Desktop WebUI, and programmatic API)."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ from .models import (
     DownloadMode,
     DownloadRequest,
     DownloadResult,
+    ImageFormat,
     MediaInfo,
     ProgressEvent,
     VideoQuality,
@@ -32,6 +33,7 @@ from .size_estimator import estimate_download_size
 from .updater import (
     check_for_app_update,
     check_for_updates,
+    get_active_gallery_dl_version,
     get_active_ytdlp_version,
     get_data_dir,
     install_update,
@@ -60,6 +62,11 @@ def media_info_to_dict(info: MediaInfo) -> dict[str, Any]:
         and info.duration_seconds is not None
         and 0 < info.duration_seconds <= 300
     )
+    suggested = (
+        DownloadMode.IMAGE.value
+        if info.media_kind == "image"
+        else suggest_download_mode(info.url).value
+    )
     return {
         "url": info.url,
         "title": info.title,
@@ -85,10 +92,11 @@ def media_info_to_dict(info: MediaInfo) -> dict[str, Any]:
         "native_auto_subtitles": native_auto,
         "has_subtitles": bool(manual_subs or auto_subs),
         "warning_note": info.warning_note,
+        "media_kind": info.media_kind,
         "is_short_video": is_short_video,
         "is_live": info.is_live,
         "extractor": info.extractor,
-        "suggested_mode": suggest_download_mode(info.url).value,
+        "suggested_mode": suggested,
         "is_pure_playlist_url": is_pure_pl,
         "is_video_in_playlist_url": is_vid_in_pl,
     }
@@ -142,6 +150,7 @@ def queue_item_to_dict(item: QueueItem) -> dict[str, Any]:
         "mode": item.request.mode.value,
         "quality": item.request.quality.value,
         "audio_format": item.request.audio_format.value,
+        "image_format": item.request.image_format.value,
         "progress_percent": round(item.progress_percent, 1),
         "progress_message": item.progress_message,
         "needs_auth_reattach": bool(item.needs_auth_reattach),
@@ -154,7 +163,7 @@ class OmniDLService:
     def __init__(
         self,
         *,
-        app_version: str = "3.1.1",
+        app_version: str = "3.2.0",
         config_path: Path | None = None,
         history_store: HistoryStore | None = None,
         queue_store: QueueStore | None = None,
@@ -195,6 +204,7 @@ class OmniDLService:
         return {
             "version": self._app_version,
             "ytdlp_version": get_active_ytdlp_version(),
+            "gallery_dl_version": get_active_gallery_dl_version(),
             "ffmpeg_available": ff.available,
             "ffmpeg_source": ff.source,
             "has_ffprobe": ff.has_ffprobe,
@@ -261,6 +271,8 @@ class OmniDLService:
             elif key == "cookies_from_browser":
                 raw_browser = str(value).strip().lower() if value is not None else ""
                 value = raw_browser or None
+            elif key == "default_image_format":
+                value = ImageFormat.parse(str(value or "original")).value
             elif key == "sponsorblock":
                 raw_sb = str(value).strip().lower() if value is not None else ""
                 if raw_sb in ("", "none", "off"):
@@ -300,6 +312,7 @@ class OmniDLService:
         cookies_from_browser: str | None = None,
         cookies_file: str | None = None,
         proxy: str | None = None,
+        prefer_image: bool = False,
     ) -> dict[str, Any]:
         info = self._engine.probe(
             url,
@@ -307,6 +320,7 @@ class OmniDLService:
             cookies_from_browser=cookies_from_browser,
             cookies_file=Path(cookies_file) if cookies_file else None,
             proxy=proxy or self._config.default_proxy,
+            prefer_image=prefer_image,
         )
         return media_info_to_dict(info)
 
@@ -318,6 +332,7 @@ class OmniDLService:
         quality: str = "best",
         audio_format: str = "mp3",
         audio_bitrate: str = "192",
+        image_format: str = "original",
         compat_mp4: bool = True,
         clip_spec: str | None = None,
         allow_playlist: bool = False,
@@ -329,6 +344,7 @@ class OmniDLService:
             quality=VideoQuality.parse(quality),
             audio_format=AudioFormat.parse(audio_format),
             audio_bitrate=audio_bitrate,
+            image_format=ImageFormat.parse(image_format),
             compat_mp4=compat_mp4,
             clip=ClipRange.parse(clip_spec) if clip_spec else None,
             playlist_items=playlist_items if allow_playlist else None,
@@ -342,6 +358,9 @@ class OmniDLService:
         quality = VideoQuality.parse(str(payload.get("quality") or cfg.default_quality))
         audio_format = AudioFormat.parse(
             str(payload.get("audio_format") or cfg.default_audio_format)
+        )
+        image_format = ImageFormat.parse(
+            str(payload.get("image_format") or cfg.default_image_format)
         )
         clip_val = payload.get("clip")
         clip_obj: ClipRange | None = None
@@ -373,6 +392,7 @@ class OmniDLService:
             quality=quality,
             audio_format=audio_format,
             audio_bitrate=str(payload.get("audio_bitrate") or cfg.default_audio_bitrate),
+            image_format=image_format,
             compat_mp4=bool(payload.get("compat_mp4", cfg.compat_mp4)),
             output_dir=Path(str(payload.get("output_dir") or cfg.output_path)).expanduser(),
             organize_by_platform=bool(
