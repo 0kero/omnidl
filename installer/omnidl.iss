@@ -1,6 +1,6 @@
 ; Inno Setup 6 Installer Script for OmniDL (Per-User Windows Installation, No Admin Required)
 #ifndef MyAppVersion
-  #define MyAppVersion "3.1.1"
+  #define MyAppVersion "3.2.0"
 #endif
 
 [Setup]
@@ -39,8 +39,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "..\dist\OmniDL\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{userprograms}\OmniDL"; Filename: "{app}\OmniDL.exe"; IconFilename: "{app}\OmniDL.exe"; Comment: "OmniDL — Universal Video, Audio & Media Downloader"
-Name: "{userdesktop}\OmniDL"; Filename: "{app}\OmniDL.exe"; IconFilename: "{app}\OmniDL.exe"; Tasks: desktopicon; Comment: "OmniDL — Universal Video, Audio & Media Downloader"
+Name: "{userprograms}\OmniDL"; Filename: "{app}\OmniDL.exe"; IconFilename: "{app}\OmniDL.exe"; Comment: "OmniDL — Universal Video, Audio & Image Downloader"
+Name: "{userdesktop}\OmniDL"; Filename: "{app}\OmniDL.exe"; IconFilename: "{app}\OmniDL.exe"; Tasks: desktopicon; Comment: "OmniDL — Universal Video, Audio & Image Downloader"
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\OmniDL.exe"; ValueType: string; ValueName: ""; ValueData: "{app}\OmniDL.exe"; Flags: uninsdeletekey

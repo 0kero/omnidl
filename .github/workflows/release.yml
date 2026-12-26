@@ -31,7 +31,7 @@ jobs:
         shell: pwsh
         run: |
           python -m ruff check .
-          python -m pytest --cov=omnidl --cov-report=term --cov-fail-under=68 -q
+          python -m pytest --cov=omnidl --cov-report=term --cov-fail-under=70 -q
 
       - name: Build standalone Windows bundle (OmniDL.exe + FFmpeg)
         shell: pwsh
@@ -48,6 +48,9 @@ jobs:
             "dist\OmniDL\_internal\omnidl\webui\static\index.html",
             "dist\OmniDL\_internal\omnidl\webui\static\styles.css",
             "dist\OmniDL\_internal\omnidl\webui\static\utils.js",
+            "dist\OmniDL\_internal\omnidl\webui\static\state.js",
+            "dist\OmniDL\_internal\omnidl\webui\static\playlist_ui.js",
+            "dist\OmniDL\_internal\omnidl\webui\static\tabs_ui.js",
             "dist\OmniDL\_internal\omnidl\webui\static\app.js"
           )
           foreach ($f in $required) {

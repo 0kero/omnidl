@@ -1,6 +1,6 @@
-"""OmniDL — Universal Python Video & Audio Downloader."""
+"""OmniDL — Universal Python Video, Audio & Image Downloader."""
 
-__version__ = "3.1.1"
+__version__ = "3.2.0"
 
 from .updater import (
     AppUpdateCheckResult,
@@ -9,6 +9,7 @@ from .updater import (
     activate_engine_overlay,
     check_for_app_update,
     check_for_updates,
+    get_active_gallery_dl_version,
     get_active_ytdlp_version,
     install_update,
     reset_engine_overlay,
@@ -44,6 +45,7 @@ from .models import (  # noqa: E402
     DownloadRequest,
     DownloadResult,
     FormatOption,
+    ImageFormat,
     MediaInfo,
     ProgressEvent,
     VideoQuality,
@@ -71,6 +73,7 @@ __all__ = [
     "GeoRestrictedError",
     "HistoryEntry",
     "HistoryStore",
+    "ImageFormat",
     "InvalidURLError",
     "MediaInfo",
     "MissingDependencyError",
@@ -96,6 +99,7 @@ __all__ = [
     "configure_logging",
     "estimate_download_size",
     "format_size_bytes",
+    "get_active_gallery_dl_version",
     "get_active_ytdlp_version",
     "get_log_file_path",
     "install_update",

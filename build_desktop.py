@@ -71,7 +71,11 @@ def _run_pyinstaller(ico_path: Path) -> Path:
         "--collect-submodules",
         "yt_dlp",
         "--collect-submodules",
+        "gallery_dl",
+        "--collect-submodules",
         "omnidl",
+        "--hidden-import",
+        "requests",
         "--hidden-import",
         "bottle",
         "--hidden-import",
@@ -200,7 +204,7 @@ def create_shortcuts(exe_path: Path, *, include_start_menu: bool = True) -> list
         shortcut_path=desktop_lnk,
         target_exe=exe_path,
         icon_path=icon_for_shortcut,
-        description="OmniDL — Universal Video & Audio Downloader",
+        description="OmniDL — Universal Video, Audio & Image Downloader",
     )
     created.append(desktop_lnk)
 
@@ -221,7 +225,7 @@ def create_shortcuts(exe_path: Path, *, include_start_menu: bool = True) -> list
             shortcut_path=start_lnk,
             target_exe=exe_path,
             icon_path=icon_for_shortcut,
-            description="OmniDL — Universal Video & Audio Downloader",
+            description="OmniDL — Universal Video, Audio & Image Downloader",
         )
         created.append(start_lnk)
 

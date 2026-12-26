@@ -36,6 +36,7 @@ from .models import (
     DownloadMode,
     DownloadRequest,
     DownloadResult,
+    ImageFormat,
     MediaInfo,
     ProgressEvent,
     VideoQuality,
@@ -99,6 +100,17 @@ def _add_common_download_flags(parser: argparse.ArgumentParser, cfg: UserConfig)
         "--audio",
         action="store_true",
         help="Download audio only (extracts and tags audio).",
+    )
+    mode_group.add_argument(
+        "-i",
+        "--image",
+        action="store_true",
+        help="Download images, photo albums, galleries, or thumbnails (powered by gallery-dl).",
+    )
+    mode_group.add_argument(
+        "--image-format",
+        default=cfg.default_image_format,
+        help=f"Image output format: original, jpg, png, webp (default: {cfg.default_image_format}).",
     )
     mode_group.add_argument(
         "-q",
@@ -251,17 +263,18 @@ def build_parser(cfg: UserConfig | None = None) -> argparse.ArgumentParser:
     cfg = cfg or load_config()
     parser = argparse.ArgumentParser(
         prog="omnidl",
-        description="OmniDL — Universal Video & Audio Downloader (1,800+ sites, CLI + Wizard + GUI).",
+        description="OmniDL — Universal Video, Audio & Image Downloader (1,800+ video & 300+ image sites).",
         epilog=(
             "Examples:\n"
             "  omnidl                                  Launch interactive wizard\n"
             "  omnidl https://youtu.be/SampleVid01     Download video (best compatible MP4)\n"
             "  omnidl https://youtu.be/... -a          Download audio only (MP3 + cover art)\n"
+            "  omnidl https://example.com/gallery -i   Download photos/album in original quality\n"
             "  omnidl https://tiktok.com/... -q 1080p  Cap video resolution at 1080p\n"
             "  omnidl inspect https://...              Preview formats & metadata\n"
             "  omnidl batch urls.txt -a                Batch download links from file\n"
             "  omnidl gui                              Launch desktop GUI\n"
-            "  omnidl doctor                           Check yt-dlp, FFmpeg & dependencies\n"
+            "  omnidl doctor                           Check yt-dlp, gallery-dl, FFmpeg & dependencies\n"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -349,9 +362,15 @@ def _preprocess_argv(argv: Sequence[str]) -> list[str]:
 
 
 def _request_from_args(args: argparse.Namespace, cfg: UserConfig, url: str = "") -> DownloadRequest:
-    mode = DownloadMode.AUDIO if args.audio else DownloadMode.VIDEO
+    if getattr(args, "image", False):
+        mode = DownloadMode.IMAGE
+    elif args.audio:
+        mode = DownloadMode.AUDIO
+    else:
+        mode = DownloadMode.VIDEO
     quality = VideoQuality.parse(args.quality)
     audio_format = AudioFormat.parse(args.audio_format)
+    image_format = ImageFormat.parse(getattr(args, "image_format", cfg.default_image_format))
     clip = ClipRange.parse(args.clip) if args.clip else None
     sub_langs = [lang.strip() for lang in (args.sub_langs or "en").split(",") if lang.strip()]
 
@@ -361,6 +380,7 @@ def _request_from_args(args: argparse.Namespace, cfg: UserConfig, url: str = "")
         quality=quality,
         audio_format=audio_format,
         audio_bitrate=str(args.audio_bitrate),
+        image_format=image_format,
         compat_mp4=not args.raw if args.raw else cfg.compat_mp4,
         output_dir=args.output,
         organize_by_platform=bool(getattr(args, "by_platform", cfg.organize_by_platform)),
@@ -597,7 +617,7 @@ def _run_interactive_wizard(cfg: UserConfig) -> int:
 
         mode_choice = Prompt.ask(
             "Download mode",
-            choices=["video", "audio"],
+            choices=["video", "audio", "image"],
             default=cfg.default_mode,
         )
         mode = DownloadMode(mode_choice)
@@ -605,6 +625,7 @@ def _run_interactive_wizard(cfg: UserConfig) -> int:
         quality = VideoQuality.parse(cfg.default_quality)
         audio_fmt = AudioFormat.parse(cfg.default_audio_format)
         audio_bitrate = cfg.default_audio_bitrate
+        image_fmt = ImageFormat.parse(cfg.default_image_format)
         compat_mp4 = cfg.compat_mp4
         subtitles = False
 
@@ -617,7 +638,7 @@ def _run_interactive_wizard(cfg: UserConfig) -> int:
             quality = VideoQuality.parse(q_choice)
             compat_mp4 = Confirm.ask("Prefer universal MP4 (H.264/AAC) compatibility?", default=cfg.compat_mp4)
             subtitles = Confirm.ask("Download & embed subtitles (if available)?", default=False)
-        else:
+        elif mode == DownloadMode.AUDIO:
             af_choice = Prompt.ask(
                 "Audio format",
                 choices=["mp3", "m4a", "opus", "flac", "wav", "best"],
@@ -630,6 +651,13 @@ def _run_interactive_wizard(cfg: UserConfig) -> int:
                     choices=["320", "256", "192", "128"],
                     default=cfg.default_audio_bitrate if cfg.default_audio_bitrate in ("320", "256", "192", "128") else "192",
                 )
+        else:
+            img_choice = Prompt.ask(
+                "Image format",
+                choices=["original", "jpg", "png", "webp"],
+                default=cfg.default_image_format,
+            )
+            image_fmt = ImageFormat.parse(img_choice)
 
         out_dir_str = Prompt.ask("Output folder", default=str(cfg.output_path))
         req = DownloadRequest(
@@ -638,6 +666,7 @@ def _run_interactive_wizard(cfg: UserConfig) -> int:
             quality=quality,
             audio_format=audio_fmt,
             audio_bitrate=audio_bitrate,
+            image_format=image_fmt,
             compat_mp4=compat_mp4,
             output_dir=Path(out_dir_str).expanduser(),
             allow_playlist=allow_playlist,
@@ -732,6 +761,12 @@ def _cmd_config(args: argparse.Namespace) -> int:
             elif key in list_fields:
                 parsed_list = [item.strip() for item in val.split(",") if item.strip()]
                 setattr(cfg, key, parsed_list or ["en"])
+            elif key == "default_image_format":
+                try:
+                    setattr(cfg, key, ImageFormat.parse(val).value)
+                except ValueError as exc:
+                    console.print(f"[red]{exc}[/red]")
+                    return 2
             elif key == "sponsorblock":
                 sb = val.lower()
                 if sb in ("none", "null", "off", ""):

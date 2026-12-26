@@ -56,10 +56,21 @@ def run_doctor(*, auto_fetch_ffmpeg: bool = False) -> DoctorReport:
     ytdlp_ver = _pkg_version("yt_dlp", "yt-dlp")
     checks.append(
         CheckItem(
-            name="yt-dlp (1,800+ site extractors)",
+            name="yt-dlp (1,800+ video/audio sites)",
             status="ok" if ytdlp_ver else "missing",
             detail=f"v{ytdlp_ver}" if ytdlp_ver else "Not installed",
             fix_hint=None if ytdlp_ver else 'pip install -U "yt-dlp[default]"',
+        )
+    )
+
+    # 3. gallery-dl (300+ image/gallery/story sites)
+    gdl_ver = _pkg_version("gallery_dl", "gallery-dl")
+    checks.append(
+        CheckItem(
+            name="gallery-dl (300+ image & gallery sites)",
+            status="ok" if gdl_ver else "warn",
+            detail=f"v{gdl_ver}" if gdl_ver else "Not installed (Image mode falls back to direct/OpenGraph only)",
+            fix_hint=None if gdl_ver else 'pip install -U "gallery-dl>=1.28.0"',
         )
     )
 

@@ -28,8 +28,8 @@ PYPI_URL_TEMPLATE = "https://pypi.org/pypi/{package}/json"
 PYPI_VERSION_URL_TEMPLATE = "https://pypi.org/pypi/{package}/{version}/json"
 GITHUB_REPO = "0kero/omnidl"
 GITHUB_LATEST_RELEASE_URL = "https://api.github.com/repos/{repo}/releases/latest"
-UPDATER_USER_AGENT = "OmniDL-Updater/3.1.1"
-OVERLAY_PACKAGES = ("yt-dlp", "yt-dlp-ejs")
+UPDATER_USER_AGENT = "OmniDL-Updater/3.2.0"
+OVERLAY_PACKAGES = ("yt-dlp", "yt-dlp-ejs", "gallery-dl")
 
 
 def get_data_dir() -> Path:
@@ -63,9 +63,9 @@ def _save_manifest(data: dict[str, Any]) -> None:
 
 
 def activate_engine_overlay() -> bool:
-    """Prepend the engine_updates overlay directory to sys.path before yt_dlp is imported."""
+    """Prepend the engine_updates overlay directory to sys.path before yt_dlp/gallery_dl import."""
     overlay = get_overlay_dir()
-    if (overlay / "yt_dlp").is_dir():
+    if (overlay / "yt_dlp").is_dir() or (overlay / "gallery_dl").is_dir():
         overlay_str = str(overlay)
         if overlay_str not in sys.path:
             sys.path.insert(0, overlay_str)
@@ -92,6 +92,26 @@ def get_active_ytdlp_version() -> str:
         pass
     try:
         return importlib.metadata.version("yt-dlp")
+    except Exception:
+        return "unknown"
+
+
+def get_active_gallery_dl_version() -> str:
+    """Return the version of the currently active gallery-dl (overlay if installed, else bundled)."""
+    activate_engine_overlay()
+    manifest = _load_manifest()
+    if (get_overlay_dir() / "gallery_dl").is_dir() and manifest.get("gallery_dl_version"):
+        return str(manifest["gallery_dl_version"])
+    try:
+        import gallery_dl.version as gdl_ver  # type: ignore[import-untyped]
+
+        ver = getattr(gdl_ver, "__version__", None)
+        if ver:
+            return str(ver)
+    except Exception:
+        pass
+    try:
+        return importlib.metadata.version("gallery-dl")
     except Exception:
         return "unknown"
 
@@ -123,6 +143,8 @@ class UpdateCheckResult:
     update_available: bool
     artifacts: list[WheelArtifact]
     error: str | None = None
+    gallery_dl_current: str = "unknown"
+    gallery_dl_latest: str = "unknown"
 
 
 @dataclass
@@ -291,12 +313,28 @@ def check_for_updates(*, timeout: float = 12.0) -> UpdateCheckResult:
         except Exception:
             pass
 
-        available = is_newer_version(main_wheel.version, current)
+        gdl_current = get_active_gallery_dl_version()
+        gdl_latest = gdl_current
+        gdl_available = False
+        try:
+            gdl_payload = _fetch_json(PYPI_URL_TEMPLATE.format(package="gallery-dl"), timeout=timeout)
+            gdl_wheel = _select_pure_python_wheel("gallery-dl", gdl_payload)
+            if gdl_wheel is not None:
+                artifacts.append(gdl_wheel)
+                gdl_latest = gdl_wheel.version
+                if gdl_current != "unknown" and is_newer_version(gdl_wheel.version, gdl_current):
+                    gdl_available = True
+        except Exception:
+            pass
+
+        available = is_newer_version(main_wheel.version, current) or gdl_available
         return UpdateCheckResult(
             current_version=current,
             latest_version=main_wheel.version,
             update_available=available,
             artifacts=artifacts,
+            gallery_dl_current=gdl_current,
+            gallery_dl_latest=gdl_latest,
         )
     except Exception as exc:
         return UpdateCheckResult(
@@ -339,15 +377,22 @@ def _safe_extract_wheel(wheel_path: Path, target_dir: Path) -> None:
     with zipfile.ZipFile(wheel_path, "r") as zf:
         for member in zf.infolist():
             member_path = (target_dir / member.filename).resolve()
-            if not str(member_path).startswith(str(resolved_root)):
+            if not member_path.is_relative_to(resolved_root):
                 raise ValueError(f"Unsafe path in wheel archive: {member.filename}")
         zf.extractall(target_dir)
 
 
 def _evict_ytdlp_modules() -> None:
-    """Unload cached yt_dlp / yt_dlp_ejs modules so the new overlay loads on next use."""
+    """Unload cached yt_dlp / yt_dlp_ejs / gallery_dl modules so the new overlay loads on next use."""
     for name in list(sys.modules.keys()):
-        if name == "yt_dlp" or name.startswith("yt_dlp.") or name == "yt_dlp_ejs" or name.startswith("yt_dlp_ejs."):
+        if (
+            name == "yt_dlp"
+            or name.startswith("yt_dlp.")
+            or name == "yt_dlp_ejs"
+            or name.startswith("yt_dlp_ejs.")
+            or name == "gallery_dl"
+            or name.startswith("gallery_dl.")
+        ):
             sys.modules.pop(name, None)
 
 
@@ -374,12 +419,17 @@ def install_update(
         )
 
     if not check.update_available and not force:
+        gdl_note = (
+            f", gallery-dl v{check.gallery_dl_current}"
+            if check.gallery_dl_current and check.gallery_dl_current != "unknown"
+            else ""
+        )
         return UpdateInstallResult(
             success=True,
             previous_version=check.current_version,
             new_version=check.current_version,
             updated=False,
-            message=f"Already up to date (yt-dlp v{check.current_version}).",
+            message=f"Already up to date (yt-dlp v{check.current_version}{gdl_note}).",
         )
 
     data_dir = get_data_dir()
@@ -402,9 +452,11 @@ def install_update(
         if not (staging_dir / "yt_dlp").is_dir():
             raise RuntimeError("Extracted wheel did not contain yt_dlp package.")
 
+        pkg_versions = {a.package: a.version for a in check.artifacts}
         manifest = {
             "yt_dlp_version": check.latest_version,
-            "packages": {a.package: a.version for a in check.artifacts},
+            "gallery_dl_version": pkg_versions.get("gallery-dl"),
+            "packages": pkg_versions,
             "updated_at": time.time(),
         }
         (staging_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
@@ -435,12 +487,33 @@ def install_update(
         activate_engine_overlay()
         _evict_ytdlp_modules()
 
+        ytdlp_changed = is_newer_version(check.latest_version, check.current_version)
+        gdl_new = pkg_versions.get("gallery-dl") or check.gallery_dl_latest
+        gdl_changed = bool(
+            gdl_new
+            and gdl_new != "unknown"
+            and check.gallery_dl_current != "unknown"
+            and is_newer_version(gdl_new, check.gallery_dl_current)
+        )
+        if ytdlp_changed and gdl_changed:
+            msg = (
+                f"Updated yt-dlp (v{check.current_version} -> v{check.latest_version}) "
+                f"and gallery-dl (v{check.gallery_dl_current} -> v{gdl_new})."
+            )
+        elif gdl_changed:
+            msg = (
+                f"Updated gallery-dl from v{check.gallery_dl_current} to v{gdl_new} "
+                f"(yt-dlp v{check.latest_version})."
+            )
+        else:
+            msg = f"Updated yt-dlp from v{check.current_version} to v{check.latest_version}."
+
         return UpdateInstallResult(
             success=True,
             previous_version=check.current_version,
             new_version=check.latest_version,
             updated=True,
-            message=f"Updated yt-dlp from v{check.current_version} to v{check.latest_version}.",
+            message=msg,
         )
     except Exception as exc:
         return UpdateInstallResult(

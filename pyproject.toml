@@ -4,13 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "omnidl"
-version = "3.1.1"
-description = "Universal Python video, audio, Spotify & Instagram media downloader with Windows Desktop GUI, CLI, Clipping, Playlists, Queue & History."
+version = "3.2.0"
+description = "Universal Python video, audio & image downloader with Windows Desktop GUI, CLI, Clipping, Playlists, Galleries, Queue & History."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
 dependencies = [
     "yt-dlp[default,curl-cffi]>=2025.1.1",
+    "gallery-dl>=1.28.0",
     "curl-cffi>=0.7",
     "mutagen>=1.47",
     "pillow>=10.0",
