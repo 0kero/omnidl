@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -35,6 +36,7 @@ class UserConfig:
     default_audio_bitrate: str = "192"
     default_subtitles: bool = False
     default_subtitle_langs: list[str] = field(default_factory=lambda: ["en", "ar"])
+    sponsorblock: str | None = None
     default_rate_limit: str | None = None
     default_proxy: str | None = None
     compat_mp4: bool = True
@@ -86,7 +88,14 @@ def save_config(config: UserConfig, path: Path | None = None) -> Path:
                 fh.write(payload)
                 fh.flush()
                 os.fsync(fh.fileno())
-            tmp_path.replace(cfg_path)
+            for attempt in range(4):
+                try:
+                    tmp_path.replace(cfg_path)
+                    break
+                except PermissionError:
+                    if attempt == 3:
+                        raise
+                    time.sleep(0.025 * (attempt + 1))
         except Exception:
             tmp_path.unlink(missing_ok=True)
             raise

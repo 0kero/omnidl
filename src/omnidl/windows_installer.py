@@ -138,10 +138,38 @@ def install_windows_app(
 
     target_dir = (install_dir or get_default_install_dir()).resolve()
     _assert_not_locked(target_dir / "OmniDL.exe")
-    if target_dir.exists():
-        shutil.rmtree(target_dir)
     target_dir.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(dist_app_dir, target_dir)
+
+    staging_dir = target_dir.with_name(f"{target_dir.name}.staging")
+    backup_dir = target_dir.with_name(f"{target_dir.name}.backup")
+    if staging_dir.exists():
+        shutil.rmtree(staging_dir, ignore_errors=True)
+    if backup_dir.exists():
+        shutil.rmtree(backup_dir, ignore_errors=True)
+
+    # Stage full bundle first, then atomically swap so a locked DLL/subprocess can never half-delete OmniDL
+    shutil.copytree(dist_app_dir, staging_dir)
+    moved_old = False
+    try:
+        if target_dir.exists():
+            try:
+                target_dir.rename(backup_dir)
+                moved_old = True
+            except PermissionError as exc:
+                raise RuntimeError(
+                    f"Cannot update OmniDL because a file inside '{target_dir}' is currently in use. "
+                    "Please close OmniDL (and any active FFmpeg/Deno process) and try again."
+                ) from exc
+        staging_dir.rename(target_dir)
+    except Exception:
+        if moved_old and backup_dir.exists() and not target_dir.exists():
+            with contextlib.suppress(OSError):
+                backup_dir.rename(target_dir)
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        raise
+    else:
+        if backup_dir.exists():
+            shutil.rmtree(backup_dir, ignore_errors=True)
 
     installed_exe = target_dir / "OmniDL.exe"
     icon_for_app = installed_exe

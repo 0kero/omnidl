@@ -34,6 +34,32 @@ from ..url_utils import detect_platform, normalize_url, parse_playlist_items
 
 _LOGGER = logging.getLogger("omnidl.webui")
 
+_BLOCKED_OPEN_EXTENSIONS: frozenset[str] = frozenset(
+    {
+        ".exe",
+        ".bat",
+        ".cmd",
+        ".ps1",
+        ".vbs",
+        ".vbe",
+        ".js",
+        ".jse",
+        ".wsf",
+        ".wsh",
+        ".msi",
+        ".msp",
+        ".com",
+        ".scr",
+        ".hta",
+        ".cpl",
+        ".msc",
+        ".reg",
+        ".lnk",
+        ".pif",
+        ".inf",
+    }
+)
+
 
 def validate_netscape_cookies_file(path: Path) -> str | None:
     """Return an error message if path is not a valid Netscape cookies.txt file, else None."""
@@ -610,8 +636,58 @@ class WebUIBridge:
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
+    def _validate_open_path(
+        self, raw_path: str, *, is_folder: bool
+    ) -> tuple[Path | None, bool, str | None]:
+        """Allow opening only paths inside the configured output_dir or recorded in history."""
+        cleaned = (raw_path or "").strip()
+        if not cleaned:
+            return None, False, "Path cannot be empty."
+        try:
+            resolved = Path(cleaned).expanduser().resolve()
+        except OSError as exc:
+            return None, False, f"Invalid path: {exc}"
+
+        if not is_folder and resolved.suffix.lower() in _BLOCKED_OPEN_EXTENSIONS:
+            return None, False, "Refusing to open executable file types."
+
+        out_dir_raw = str(self._service.get_settings().get("output_dir") or "").strip()
+        if out_dir_raw:
+            try:
+                allowed_root = Path(out_dir_raw).expanduser().resolve()
+                if resolved.is_relative_to(allowed_root):
+                    return resolved, is_folder, None
+            except OSError:
+                pass
+
+        # Also allow opening exact files (or their parent folders) previously recorded in History
+        try:
+            for entry in self._service.history.list_entries(limit=500):
+                for fp in entry.file_paths:
+                    try:
+                        rec_path = fp.expanduser().resolve()
+                    except OSError:
+                        continue
+                    if not is_folder and resolved == rec_path:
+                        return resolved, False, None
+                    if is_folder and resolved == rec_path.parent:
+                        return resolved, False, None
+        except Exception:
+            pass
+
+        return (
+            None,
+            False,
+            "Opening paths outside the download folder is blocked for security.",
+        )
+
     def open_path(self, path_str: str, is_folder: bool = False) -> dict[str, Any]:
-        ok = _open_os_path(Path(path_str).expanduser(), is_folder=bool(is_folder))
+        target, allow_mkdir, err = self._validate_open_path(path_str, is_folder=bool(is_folder))
+        if err or target is None:
+            return {"ok": False, "error": err or "Path is not allowed."}
+        if is_folder and not allow_mkdir and not target.is_dir():
+            return {"ok": False, "error": "Folder does not exist."}
+        ok = _open_os_path(target, is_folder=allow_mkdir)
         return {"ok": ok}
 
     def open_log_file(self) -> dict[str, Any]:

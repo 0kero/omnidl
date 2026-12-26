@@ -192,6 +192,12 @@ def has_playlist_context(url: str) -> tuple[bool, bool]:
     if "spotify.com" in host and ("/playlist/" in path or "/album/" in path):
         return True, False
 
+    if "instagram.com" in host and path.startswith("/stories/"):
+        parts = [p for p in path.split("/") if p]
+        # /stories/<username> (all active stories) or /stories/highlights/<id>
+        if len(parts) == 2 or (len(parts) >= 3 and parts[1] == "highlights"):
+            return True, False
+
     return False, False
 
 

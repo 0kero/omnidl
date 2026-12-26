@@ -8,7 +8,12 @@ from typing import Any
 
 from .errors import OmniDLError, UnsupportedSiteError, classify_error
 from .fallback_extractor import fetch_and_extract_fallback
-from .instagram_media import fetch_instagram_album, is_instagram_post_url
+from .instagram_media import (
+    fetch_instagram_album,
+    fetch_instagram_stories,
+    is_instagram_post_url,
+    is_instagram_story_url,
+)
 from .models import FormatOption, MediaInfo, PlaylistEntry
 from .spotify_resolver import fetch_spotify_metadata, is_spotify_url
 from .url_utils import detect_platform, normalize_url, to_canonical_playlist_url
@@ -299,18 +304,59 @@ def probe_media(
             except Exception:
                 pass
 
-        # Tier-2a Instagram photo/album probe fallback
+        # Tier-2a Instagram Stories fallback (supports both video and photo stories via web API)
+        if allow_fallback and is_instagram_story_url(url):
+            story_col = fetch_instagram_stories(
+                url,
+                cookies_file=cookies_file,
+                cookies_from_browser=cookies_from_browser,
+                proxy=proxy,
+            )
+            if story_col and story_col.items:
+                count = len(story_col.items)
+                entries = [
+                    PlaylistEntry(
+                        index=idx,
+                        title=f"{story_col.title} #{idx} ({'Video' if it.is_video else 'Photo'})",
+                        duration_seconds=it.duration_seconds,
+                    )
+                    for idx, it in enumerate(story_col.items, start=1)
+                ]
+                total_dur = sum(it.duration_seconds or 0.0 for it in story_col.items) or None
+                return MediaInfo(
+                    url=url,
+                    title=story_col.title,
+                    uploader=story_col.username,
+                    platform="Instagram",
+                    duration_seconds=total_dur,
+                    is_playlist=count > 1,
+                    playlist_count=count if count > 1 else None,
+                    playlist_entries=entries if count > 1 else [],
+                    thumbnail_url=story_col.cover_url,
+                    webpage_url=url,
+                    extractor="omnidl-instagram-story",
+                )
+
+        # Tier-2b Instagram photo/album probe fallback
         if allow_fallback and is_instagram_post_url(url):
             try:
-                album = fetch_instagram_fn(url, cookies_file=cookies_file, proxy=proxy)
+                ig_kwargs: dict[str, Any] = {"cookies_file": cookies_file, "proxy": proxy}
+                if cookies_from_browser:
+                    ig_kwargs["cookies_from_browser"] = cookies_from_browser
+                album = fetch_instagram_fn(url, **ig_kwargs)
                 if album and album.image_urls:
                     count = len(album.image_urls)
+                    entries = [
+                        PlaylistEntry(index=i, title=f"{album.title} — Photo #{i}")
+                        for i in range(1, count + 1)
+                    ]
                     return MediaInfo(
                         url=url,
                         title=album.title,
                         platform="Instagram",
                         is_playlist=count > 1,
                         playlist_count=count if count > 1 else None,
+                        playlist_entries=entries if count > 1 else [],
                         thumbnail_url=album.image_urls[0],
                         webpage_url=url,
                         extractor="omnidl-instagram-photo",

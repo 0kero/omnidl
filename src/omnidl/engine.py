@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import threading
 import time
@@ -24,8 +25,11 @@ from .format_selector import SubtitlePlan, build_ytdlp_options
 from .history import HistoryStore
 from .instagram_media import (
     download_instagram_album,
+    download_instagram_stories,
     fetch_instagram_album,
+    fetch_instagram_stories,
     is_instagram_post_url,
+    is_instagram_story_url,
 )
 from .media_processor import (
     convert_to_audio,
@@ -379,7 +383,32 @@ class DownloadEngine:
                     )
                 primary_error = retry_out
 
-        # Tier-2a fallback: Instagram photo / album extractor
+        # Tier-2a fallback: Instagram Stories (videos & photos via authenticated web API)
+        if (
+            effective_request.allow_fallback_extractor
+            and is_instagram_story_url(url)
+            and primary_error.category
+            in ("unavailable", "unsupported_site", "download_failed", "auth_required")
+        ):
+            emit(
+                ProgressEvent(
+                    status="fallback",
+                    message="Checking Instagram Stories via authenticated API...",
+                )
+            )
+            story_result = self._run_instagram_story_fallback(
+                url=url,
+                request=effective_request,
+                ffmpeg_info=ffmpeg_info,
+                on_progress=emit,
+                cancel_event=cancel_event,
+                platform=platform,
+                started=started,
+            )
+            if story_result is not None:
+                return _finish(story_result)
+
+        # Tier-2b fallback: Instagram photo / album extractor
         if (
             effective_request.allow_fallback_extractor
             and effective_request.mode != DownloadMode.AUDIO
@@ -511,11 +540,13 @@ class DownloadEngine:
         started: float,
     ) -> DownloadResult | None:
         try:
-            album = fetch_instagram_album(
-                url,
-                cookies_file=request.cookies_file,
-                proxy=request.proxy,
-            )
+            ig_kwargs: dict[str, Any] = {
+                "cookies_file": request.cookies_file,
+                "proxy": request.proxy,
+            }
+            if request.cookies_from_browser:
+                ig_kwargs["cookies_from_browser"] = request.cookies_from_browser
+            album = fetch_instagram_album(url, **ig_kwargs)
             if not album or not album.image_urls:
                 return None
             saved = download_instagram_album(
@@ -524,6 +555,7 @@ class DownloadEngine:
                 cookies_file=request.cookies_file,
                 proxy=request.proxy,
                 overwrite=request.overwrite,
+                playlist_items=request.playlist_items,
                 on_progress=on_progress,
                 cancel_event=cancel_event,
             )
@@ -548,6 +580,82 @@ class DownloadEngine:
                 elapsed_seconds=time.monotonic() - started,
             )
         except DownloadCancelledError as exc:
+            return self._failure_result(url, request, platform, started, exc)
+        except Exception:
+            return None
+
+    def _run_instagram_story_fallback(
+        self,
+        *,
+        url: str,
+        request: DownloadRequest,
+        ffmpeg_info: FFmpegInfo,
+        on_progress: Callable[[ProgressEvent], None],
+        cancel_event: threading.Event | None,
+        platform: str,
+        started: float,
+    ) -> DownloadResult | None:
+        try:
+            story_col = fetch_instagram_stories(
+                url,
+                cookies_file=request.cookies_file,
+                cookies_from_browser=request.cookies_from_browser,
+                proxy=request.proxy,
+            )
+            if not story_col or not story_col.items:
+                return None
+            saved = download_instagram_stories(
+                story_col,
+                Path(request.output_dir).expanduser(),
+                proxy=request.proxy,
+                overwrite=request.overwrite,
+                playlist_items=request.playlist_items,
+                on_progress=on_progress,
+                cancel_event=cancel_event,
+            )
+            if not saved:
+                return None
+
+            if (
+                request.mode == DownloadMode.VIDEO
+                and request.compat_mp4
+                and ffmpeg_info.available
+                and ffmpeg_info.ffmpeg_path
+            ):
+                normalized: list[Path] = []
+                for fpath in saved:
+                    if fpath.suffix.lower() == ".mp4":
+                        normalized.append(
+                            ensure_whatsapp_compatible_mp4(
+                                fpath,
+                                ffmpeg_info.ffmpeg_path,
+                                ffmpeg_info.ffprobe_path,
+                                cancel_event=cancel_event,
+                            )
+                        )
+                    else:
+                        normalized.append(fpath)
+                saved = normalized
+
+            on_progress(
+                ProgressEvent(
+                    status="finished",
+                    percent=100.0,
+                    filename=saved[0].name,
+                    message=f"Saved {len(saved)} Instagram story item(s).",
+                )
+            )
+            return DownloadResult(
+                success=True,
+                url=url,
+                mode=request.mode,
+                platform=platform,
+                title=story_col.title,
+                output_files=saved,
+                extractor_used="omnidl-instagram-story",
+                elapsed_seconds=time.monotonic() - started,
+            )
+        except (DownloadCancelledError, OmniDLError) as exc:
             return self._failure_result(url, request, platform, started, exc)
         except Exception:
             return None
@@ -604,6 +712,18 @@ class DownloadEngine:
             if stem:
                 tracked_stems.add((p.parent, stem))
 
+        out_dir = Path(effective_request.output_dir).expanduser()
+        existing_files: set[str] = set()
+        if out_dir.is_dir():
+            try:
+                existing_files = {
+                    os.path.normcase(str(p.resolve()))
+                    for p in out_dir.rglob("*")
+                    if p.is_file()
+                }
+            except OSError:
+                existing_files = set()
+
         def _cleanup_cancelled_files() -> None:
             candidates: set[Path] = set(tracked_paths)
             for p in list(tracked_paths):
@@ -621,6 +741,8 @@ class DownloadEngine:
                         pass
             for cand in candidates:
                 try:
+                    if os.path.normcase(str(cand.resolve())) in existing_files:
+                        continue
                     if cand.is_file():
                         cand.unlink(missing_ok=True)
                 except OSError:
@@ -731,6 +853,8 @@ class DownloadEngine:
                 info = ydl.extract_info(effective_url, download=True)
 
             if info is None:
+                if logger.errors:
+                    return classify_error(logger.errors[-1])
                 on_progress(
                     ProgressEvent(
                         status="finished", percent=100.0, message="Already in archive (skipped)."
