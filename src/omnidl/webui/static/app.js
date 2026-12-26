@@ -1,61 +1,18 @@
-/* OmniDL v3.0.0 — Modern Desktop WebUI Controller */
+/* OmniDL v3.1.0 — Modern Desktop WebUI Controller */
 
 (() => {
   "use strict";
 
-  const LANG_NAMES = {
-    en: "English",
-    ar: "Arabic",
-    fr: "French",
-    es: "Spanish",
-    de: "German",
-    tr: "Turkish",
-    it: "Italian",
-    pt: "Portuguese",
-    ru: "Russian",
-    ja: "Japanese",
-    ko: "Korean",
-    zh: "Chinese",
-    hi: "Hindi",
-    nl: "Dutch",
-    pl: "Polish",
-    uk: "Ukrainian",
-    id: "Indonesian",
-    sv: "Swedish",
-  };
-
-  function formatLangLabel(code) {
-    const clean = String(code || "").trim();
-    const base = clean.toLowerCase().split("-")[0];
-    const name = LANG_NAMES[base];
-    return name ? `${name} (${clean})` : clean.toUpperCase();
-  }
-
-  function isPurePlaylistUrl(rawUrl) {
-    try {
-      const cleaned = rawUrl.includes("://") ? rawUrl.trim() : `https://${rawUrl.trim()}`;
-      const u = new URL(cleaned);
-      const host = u.hostname.toLowerCase();
-      const path = u.pathname.toLowerCase().replace(/\/+$/, "");
-      const hasList = Boolean(u.searchParams.get("list"));
-      if (host.includes("youtube.com") || host.includes("youtu.be")) {
-        if (path.endsWith("/playlist") && hasList) return true;
-        if (/^\/(@[^/]+|channel\/[^/]+|c\/[^/]+|user\/[^/]+)\/(videos|shorts|streams)$/.test(path)) {
-          return true;
-        }
-      }
-      if (host.includes("soundcloud.com") && path.includes("/sets/")) return true;
-      if (host.includes("vimeo.com") && (path.includes("/album/") || path.includes("/showcase/"))) {
-        return true;
-      }
-      if (host.includes("spotify.com") && (path.includes("/playlist/") || path.includes("/album/"))) {
-        return true;
-      }
-    } catch {
-      return false;
-    }
-    return false;
-  }
+  const {
+    escapeHtml,
+    formatLangLabel,
+    isPurePlaylistUrl,
+    fmtDuration,
+    parseTimestamp,
+    fmtSpeed,
+    fmtBytes,
+    indicesToRangeSpec,
+  } = window.OmniUtils;
 
   const state = {
     theme: "dark",
@@ -91,56 +48,6 @@
 
   function api() {
     return window.pywebview && window.pywebview.api;
-  }
-
-  function escapeHtml(str) {
-    return String(str ?? "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
-  }
-
-  function fmtDuration(sec) {
-    if (sec === null || sec === undefined || Number.isNaN(Number(sec))) return "—";
-    const total = Math.max(0, Math.round(Number(sec)));
-    const h = Math.floor(total / 3600);
-    const m = Math.floor((total % 3600) / 60);
-    const s = total % 60;
-    return h > 0
-      ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`
-      : `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-  }
-
-  function parseTimestamp(str) {
-    const cleaned = String(str || "").trim();
-    if (/^\d+(\.\d+)?$/.test(cleaned)) return Math.round(Number(cleaned));
-    const parts = cleaned.split(":").map((p) => Number(p));
-    if (parts.some(Number.isNaN)) return null;
-    if (parts.length === 2) return Math.round(parts[0] * 60 + parts[1]);
-    if (parts.length === 3) return Math.round(parts[0] * 3600 + parts[1] * 60 + parts[2]);
-    return null;
-  }
-
-  function fmtSpeed(bps) {
-    if (!bps || bps <= 0) return "";
-    let v = bps;
-    for (const u of ["B/s", "KB/s", "MB/s", "GB/s"]) {
-      if (v < 1024) return `${v.toFixed(1)} ${u}`;
-      v /= 1024;
-    }
-    return `${v.toFixed(1)} TB/s`;
-  }
-
-  function fmtBytes(bytes) {
-    if (!bytes || bytes <= 0) return "—";
-    let v = bytes;
-    for (const u of ["B", "KB", "MB", "GB"]) {
-      if (v < 1024) return `${v.toFixed(1)} ${u}`;
-      v /= 1024;
-    }
-    return `${v.toFixed(2)} TB`;
   }
 
   function showToast(message, kind = "info") {
@@ -624,23 +531,6 @@
     else refreshSizeEstimate();
   }
 
-  function indicesToRangeSpec(indices) {
-    const sorted = [...new Set(indices)].filter((n) => n >= 1).sort((a, b) => a - b);
-    if (!sorted.length) return "";
-    const parts = [];
-    let start = sorted[0], prev = sorted[0];
-    for (let i = 1; i < sorted.length; i++) {
-      if (sorted[i] === prev + 1) {
-        prev = sorted[i];
-      } else {
-        parts.push(start === prev ? `${start}` : `${start}-${prev}`);
-        start = prev = sorted[i];
-      }
-    }
-    parts.push(start === prev ? `${start}` : `${start}-${prev}`);
-    return parts.join(",");
-  }
-
   function getPlaylistItemsSpec() {
     if (!state.playlistEnabled) return null;
     if (state.playlistMode === "all") return null;
@@ -741,12 +631,21 @@
     if (seq !== state.inspectSeq) return;
 
     if (!res || !res.ok) {
+      $("previewPlatform").textContent = (res && res.platform) || "Web";
+      $("previewUploader").textContent = "";
       $("previewTitle").textContent = "Inspection unavailable";
-      $("previewMeta").textContent = (res && res.error) || "Could not inspect link";
+      const errText = (res && res.error) || "Could not inspect link";
+      const tipText = res && res.suggestion ? ` — ${res.suggestion}` : "";
+      $("previewMeta").textContent = `${errText}${tipText}`;
       $("sizeValue").textContent = "Unavailable";
       $("sizeDetail").textContent = "";
-      appendLog(`[Inspect Error] ${(res && res.error) || "Unknown error"}`);
+      appendLog(`[Inspect Error] ${errText}`);
+      if (res && res.suggestion) appendLog(`[Tip] ${res.suggestion}`);
       return;
+    }
+
+    if (res.cookie_warning) {
+      showToast(res.cookie_warning, "warn");
     }
 
     const info = res.info;
@@ -783,11 +682,31 @@
       : info.has_subtitles
         ? " • Auto Captions"
         : "";
-    $("previewMeta").textContent = `Resolutions: ${heights || "Standard"}${plText}${subNote}`;
+    const warnNote = info.warning_note ? ` • ${info.warning_note}` : "";
+    $("previewMeta").textContent = `Resolutions: ${heights || "Standard"}${plText}${subNote}${warnNote}`;
+    if (info.warning_note && !res.from_cache) {
+      showToast(info.warning_note, "warn");
+      appendLog(`[Notice] ${info.warning_note}`);
+    }
 
     // Auto-switch Video vs Audio based on platform on fresh URL
     if (!res.from_cache && info.suggested_mode) {
       setMode(info.suggested_mode);
+    }
+
+    // Auto-Best quality for short social videos & Reels (< 5 minutes) when enabled in Settings
+    if (
+      !res.from_cache &&
+      state.mode === "video" &&
+      !info.is_playlist &&
+      state.settings.short_video_best_quality !== false
+    ) {
+      if (info.is_short_video) {
+        setQuality("best");
+        appendLog("[Auto-Quality] Short video (<5 min) -> Best quality");
+      } else if (state.settings.default_quality) {
+        setQuality(state.settings.default_quality);
+      }
     }
 
     if (info.duration_seconds && info.duration_seconds > 1 && !info.is_playlist) {
@@ -916,6 +835,16 @@
     $("navQueueBadge").textContent = String(snapshot.pending_count ?? 0);
     $("queueStartBtn").disabled = state.queueRunning || (snapshot.pending_count ?? 0) === 0;
     $("queueStopBtn").disabled = !state.queueRunning;
+
+    const authCount = Number(snapshot.needs_auth_reattach_count || 0);
+    const authBanner = $("queueAuthWarnBanner");
+    if (authBanner) {
+      authBanner.classList.toggle("hidden", authCount <= 0);
+      if (authCount > 0) {
+        $("queueAuthWarnText").textContent =
+          `${authCount} restored queue item(s) originally used cookies.txt or an authenticated proxy (not saved on disk for security). Re-select cookies if private links fail.`;
+      }
+    }
 
     const container = $("queueList");
     if (!items.length) {
@@ -1070,6 +999,7 @@
     setAudioBitrate(s.default_audio_bitrate || "192");
     setMode(s.default_mode || "video");
     $("setQuality").value = s.default_quality || "best";
+    $("setShortBestQuality").checked = s.short_video_best_quality !== false;
     $("setAudioFmt").value = s.default_audio_format || "mp3";
     $("setAudioBitrate").value = String(s.default_audio_bitrate ?? "192");
     $("setEmbedMeta").checked = s.embed_metadata !== false;
@@ -1085,7 +1015,7 @@
     $("setFragments").value = String(s.concurrent_fragments || 4);
     $("setRateLimit").value = s.default_rate_limit || "";
     $("setProxy").value = s.default_proxy || "";
-    $("setAutoUpdate").checked = s.auto_update_engine !== false;
+    $("setAutoUpdate").checked = Boolean(s.auto_update_engine);
     $("setCheckAppUpdates").checked = s.check_app_updates !== false;
     if (s.cookies_from_browser) {
       $("cookiesSelect").value = s.cookies_from_browser;
@@ -1243,9 +1173,23 @@
     }
     if (name === "weekly_update_result") {
       hydrateAppInfo(data.app_info);
-      if (data.engine && data.engine.updated) showToast(data.engine.message, "ok");
+      if (data.engine && data.engine.updated) {
+        showToast(data.engine.message, "ok");
+      } else if (data.engine && data.engine.update_available) {
+        const msg = `yt-dlp v${data.engine.latest_version} is available (open System -> Check & Update Now).`;
+        $("updateBanner").classList.remove("hidden");
+        $("updateBannerText").textContent = msg;
+        showToast(msg, "info");
+      }
       if (data.app && data.app.update_available) {
-        showToast(`New OmniDL v${data.app.latest_version} available on GitHub!`, "warn");
+        const msg = `New OmniDL v${data.app.latest_version} available on GitHub!`;
+        $("updateBanner").classList.remove("hidden");
+        $("updateBannerText").textContent = msg;
+        if (data.app.release_url) {
+          $("updateBannerLinkBtn").classList.remove("hidden");
+          $("updateBannerLinkBtn").onclick = () => api().open_external_url(data.app.release_url);
+        }
+        showToast(msg, "warn");
       }
     }
   };
@@ -1352,7 +1296,7 @@
     $("compatChk").addEventListener("change", refreshSizeEstimate);
     $("subsChk").addEventListener("change", renderVideoSubtitlesBar);
 
-    // Cookies selector + security auto-delete
+    // Cookies selector + Netscape validation + Auto Re-Inspect
     $("cookiesSelect").addEventListener("change", async (e) => {
       if (e.target.value === "file") {
         const res = await api().browse_cookies_file();
@@ -1362,7 +1306,12 @@
           $("cookieFileLabel").textContent = name;
           $("cookieSecurityRow").classList.remove("hidden");
           appendLog(`[Cookies] Selected file: ${name}`);
+          if ($("urlInput").value.trim()) runInspect(undefined, true);
         } else {
+          if (res && res.warning) {
+            showToast(res.warning, "err");
+            appendLog(`[Cookies Error] ${res.warning}`);
+          }
           state.cookiesFile = null;
           e.target.value = "none";
           $("cookieSecurityRow").classList.add("hidden");
@@ -1371,6 +1320,7 @@
         state.cookiesFile = null;
         $("deleteCookiesChk").checked = false;
         $("cookieSecurityRow").classList.add("hidden");
+        if ($("urlInput").value.trim()) runInspect(undefined, true);
       }
     });
     $("clearCookiesFileBtn").addEventListener("click", () => {
@@ -1378,6 +1328,7 @@
       $("cookiesSelect").value = "none";
       $("deleteCookiesChk").checked = false;
       $("cookieSecurityRow").classList.add("hidden");
+      if ($("urlInput").value.trim()) runInspect(undefined, true);
     });
 
     // Clip Panel
@@ -1691,6 +1642,7 @@
         organize_by_platform: $("setByPlatform").checked,
         compat_mp4: $("setCompatMp4").checked,
         default_quality: $("setQuality").value,
+        short_video_best_quality: $("setShortBestQuality").checked,
         default_audio_format: $("setAudioFmt").value,
         default_audio_bitrate: $("setAudioBitrate").value,
         embed_metadata: $("setEmbedMeta").checked,

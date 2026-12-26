@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OmniDL v3.0.1</title>
+  <title>OmniDL v3.1.0</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -21,7 +21,7 @@
           </div>
           <div class="brand-text">
             <div class="brand-name">OmniDL</div>
-            <div class="brand-ver" id="brandVersion">v3.0.1</div>
+            <div class="brand-ver" id="brandVersion">v3.1.0</div>
           </div>
           <button id="themeToggleBtn" class="icon-btn" title="Toggle Dark / Light Theme" aria-label="Toggle theme">
             <svg id="themeIconSun" class="hidden" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -244,7 +244,7 @@
               <span id="cookieFileLabel" class="mono small">cookies.txt</span>
               <label class="check-label warn-text">
                 <input id="deleteCookiesChk" type="checkbox" />
-                <span>Auto-delete <code>cookies.txt</code> after download (Recommended)</span>
+                <span>Permanently delete <code>cookies.txt</code> after successful download</span>
               </label>
             </div>
             <button id="clearCookiesFileBtn" class="btn ghost small-btn">Remove</button>
@@ -409,6 +409,10 @@
           </div>
         </div>
 
+        <div id="queueAuthWarnBanner" class="cookie-banner hidden">
+          <div id="queueAuthWarnText" class="small warn-text"></div>
+        </div>
+
         <div class="card bulk-card">
           <textarea id="bulkQueueInput" rows="3" placeholder="Paste multiple URLs (one per line) — uses your current Download quality & mode settings..."></textarea>
           <button id="bulkAddBtn" class="btn accent-outline">+ Add Links</button>
@@ -528,6 +532,13 @@
                 <option value="360p">360p</option>
               </select>
             </div>
+            <label class="setting-row pointer">
+              <div>
+                <div class="setting-name">Auto-Best for Short Videos &amp; Reels (&lt; 5 min)</div>
+                <div class="setting-desc">Automatically select Best quality for Reels, Shorts &amp; short clips</div>
+              </div>
+              <input id="setShortBestQuality" type="checkbox" />
+            </label>
             <div class="setting-row">
               <div class="setting-name">Default Audio Format</div>
               <select id="setAudioFmt" class="compact-select">
@@ -618,8 +629,8 @@
               </div>
               <label class="setting-row pointer">
                 <div>
-                  <div class="setting-name">Weekly Automatic yt-dlp Updates</div>
-                  <div class="setting-desc">SHA-256 verified overlay updates from PyPI</div>
+                  <div class="setting-name">Auto-Install Weekly yt-dlp Updates</div>
+                  <div class="setting-desc">Off by default (privacy-first) — notifies first unless enabled</div>
                 </div>
                 <input id="setAutoUpdate" type="checkbox" />
               </label>
@@ -674,6 +685,7 @@
   <!-- Toast Container -->
   <div id="toastContainer" class="toast-container"></div>
 
+  <script src="utils.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
