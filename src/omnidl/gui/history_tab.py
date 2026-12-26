@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Callable
+from tkinter import messagebox
 from typing import Any
 
 import customtkinter as ctk
@@ -27,6 +29,7 @@ class HistoryTab:
         self._store = history_store
         self._on_reuse_url = on_reuse_url
         self._log = log_fn
+        self._search_debounce_job: str | None = None
         self._build()
 
     def _build(self) -> None:
@@ -44,7 +47,7 @@ class HistoryTab:
             height=36,
         )
         self.search_entry.grid(row=0, column=0, padx=(0, 8), sticky="ew")
-        self.search_entry.bind("<KeyRelease>", lambda _e: self.refresh())
+        self.search_entry.bind("<KeyRelease>", self._on_search_key_release)
 
         ctk.CTkButton(
             bar,
@@ -70,7 +73,28 @@ class HistoryTab:
         self.scroll.grid(row=1, column=0, padx=6, pady=(4, 6), sticky="nsew")
         self.scroll.grid_columnconfigure(0, weight=1)
 
+    def _on_search_key_release(self, _event: Any = None) -> None:
+        if self._search_debounce_job is not None:
+            with contextlib.suppress(Exception):
+                self._tab.after_cancel(self._search_debounce_job)
+            self._search_debounce_job = None
+        self._search_debounce_job = self._tab.after(180, self._run_debounced_refresh)
+
+    def _run_debounced_refresh(self) -> None:
+        self._search_debounce_job = None
+        self.refresh()
+
     def _on_clear(self) -> None:
+        if not self._store.list_entries(limit=1):
+            self._log("[History] History is already empty.")
+            return
+        confirmed = messagebox.askyesno(
+            "Clear Download History",
+            "Delete all recorded download history?\n\n"
+            "(Your downloaded files on disk will NOT be deleted.)",
+        )
+        if not confirmed:
+            return
         self._store.clear()
         self.refresh()
         self._log("[History] Cleared all download history.")

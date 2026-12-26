@@ -45,7 +45,7 @@ from .models import (  # noqa: E402
 from .queue_manager import QueueItem, QueueManager  # noqa: E402
 from .size_estimator import SizeEstimate, estimate_download_size, format_size_bytes  # noqa: E402
 
-__version__ = "2.4.0"
+__version__ = "2.4.1"
 
 __all__ = [
     "__version__",

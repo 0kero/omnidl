@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from tkinter import filedialog
+from tkinter import filedialog, messagebox
 
 from .. import __version__
 from ..config import load_config, save_config
@@ -91,6 +91,7 @@ def launch_gui() -> None:
 
             self._cancel_event: threading.Event | None = None
             self._busy = False
+            self._closing = False
             self._updating_engine = False
             self._cookies_file: Path | None = None
             self._last_probed_info: MediaInfo | None = None
@@ -112,6 +113,7 @@ def launch_gui() -> None:
 
             self._build_ui()
             self.bind_all("<Control-KeyPress>", handle_non_latin_ctrl_shortcut, add="+")
+            self.protocol("WM_DELETE_WINDOW", self._on_close)
             self._refresh_ffmpeg_badge()
             self.history_tab.refresh()
             self._refresh_queue_ui()
@@ -964,6 +966,30 @@ def launch_gui() -> None:
             self.url_entry.insert(0, url)
             self.tabs.set("Download")
             self._on_url_changed(auto_inspect=True)
+
+        def _on_close(self) -> None:
+            if self._closing:
+                return
+            active_single = self._busy
+            active_queue = self._queue_manager.is_running
+            if active_single or active_queue:
+                confirmed = messagebox.askyesno(
+                    "Download in Progress",
+                    "A download is currently running.\n\n"
+                    "Stop the active download, clean up partial files, and exit OmniDL?",
+                )
+                if not confirmed:
+                    return
+                self._closing = True
+                if self._cancel_event is not None:
+                    self._cancel_event.set()
+                if active_queue:
+                    self._queue_manager.cancel_current(stop_queue=True)
+                self.status_label.configure(text="Stopping active download before closing...")
+                self.after(350, self.destroy)
+                return
+            self._closing = True
+            self.destroy()
 
     app = OmniDLApp()
     app.mainloop()

@@ -148,7 +148,7 @@ def _fetch_json(url: str, *, timeout: float = 12.0) -> dict[str, Any]:
     req = urllib.request.Request(
         url,
         headers={
-            "User-Agent": "OmniDL-Updater/2.0",
+            "User-Agent": "OmniDL-Updater/2.4.1",
             "Accept": "application/json",
         },
     )

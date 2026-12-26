@@ -4,23 +4,37 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "omnidl"
-version = "2.4.0"
-description = "Universal Python video and audio downloader supporting 1,800+ platforms, smart fallbacks, CLI, interactive wizard, and desktop GUI."
+version = "2.4.1"
+description = "Universal Python video, audio, Spotify & Instagram media downloader with Windows Desktop GUI, CLI, Clipping, Playlists, Queue & History."
 readme = "README.md"
+license = { file = "LICENSE" }
 requires-python = ">=3.10"
 dependencies = [
     "yt-dlp[default,curl-cffi]>=2025.1.1",
     "curl-cffi>=0.7",
+    "mutagen>=1.47",
+    "pillow>=10.0",
+    "certifi>=2024.0",
+    "packaging>=24.0",
     "rich>=13.0",
     "beautifulsoup4>=4.12",
     "platformdirs>=4.0",
     "static-ffmpeg>=2.7",
 ]
 
+[project.urls]
+Homepage = "https://github.com/0kero/omnidl"
+Repository = "https://github.com/0kero/omnidl"
+Issues = "https://github.com/0kero/omnidl/issues"
+Releases = "https://github.com/0kero/omnidl/releases"
+
 [project.optional-dependencies]
 gui = [
     "customtkinter>=5.2",
     "pillow>=10.0",
+]
+build = [
+    "pyinstaller>=6.0",
 ]
 dev = [
     "pytest>=8.0",

@@ -1,5 +1,10 @@
 # OmniDL v2.4 — Universal Video, Audio, Spotify & Instagram Downloader
 
+[![CI](https://github.com/0kero/omnidl/actions/workflows/ci.yml/badge.svg)](https://github.com/0kero/omnidl/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](https://www.python.org/)
+[![Release](https://img.shields.io/github/v/release/0kero/omnidl)](https://github.com/0kero/omnidl/releases)
+
 OmniDL is a modular, privacy-first Python media downloader with a standalone Windows Desktop app (`OmniDL.exe`), interactive CLI wizard, and Python library API — covering **>90% of publicly accessible internet media**.
 
 ---
