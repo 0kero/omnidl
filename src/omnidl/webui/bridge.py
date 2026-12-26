@@ -30,9 +30,36 @@ from ..service import (
     queue_item_to_dict,
 )
 from ..updater import should_run_weekly_check
-from ..url_utils import normalize_url, parse_playlist_items
+from ..url_utils import detect_platform, normalize_url, parse_playlist_items
 
 _LOGGER = logging.getLogger("omnidl.webui")
+
+
+def validate_netscape_cookies_file(path: Path) -> str | None:
+    """Return an error message if path is not a valid Netscape cookies.txt file, else None."""
+    if not path.is_file():
+        return "Selected cookies file does not exist."
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return f"Cannot read cookies file: {exc}"
+    if not text.strip():
+        return "Selected cookies file is empty. Export cookies in Netscape format."
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    has_header = any(
+        ln.startswith(("# Netscape HTTP Cookie File", "# HTTP Cookie File"))
+        for ln in lines[:5]
+    )
+    has_cookie_row = any(
+        not ln.startswith("#") and len(ln.split("\t")) >= 7
+        for ln in lines[:100]
+    )
+    if not has_header and not has_cookie_row:
+        return (
+            f"'{path.name}' is not a valid Netscape cookies.txt file. "
+            "Use the 'Get cookies.txt LOCALLY' browser extension to export it."
+        )
+    return None
 
 
 def _open_os_path(path: Path, *, is_folder: bool = False) -> bool:
@@ -222,6 +249,7 @@ class WebUIBridge:
                 "items": queue_items,
                 "running": self._queue.is_running,
                 "pending_count": self._queue.pending_count,
+                "needs_auth_reattach_count": self._queue.needs_auth_reattach_count,
             },
             "history": history_items,
             "history_count": self._service.history.count(),
@@ -269,8 +297,17 @@ class WebUIBridge:
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
+        detected_platform = detect_platform(normalized)
         browser_key = str(cookies_from_browser or "").strip().lower()
         file_key = str(cookies_file or "").strip()
+        cookie_warning: str | None = None
+
+        if file_key:
+            file_err = validate_netscape_cookies_file(Path(file_key))
+            if file_err:
+                cookie_warning = f"{file_err} Inspected without cookies."
+                file_key = ""
+
         key = (normalized, bool(allow_playlist), browser_key, file_key)
         if not force_refresh:
             with self._lock:
@@ -278,30 +315,74 @@ class WebUIBridge:
                 if cached is not None:
                     self._probe_cache.move_to_end(key)
                     self._latest_probe[(normalized, bool(allow_playlist))] = cached
-                    return {"ok": True, "info": media_info_to_dict(cached), "from_cache": True}
+                    return {
+                        "ok": True,
+                        "info": media_info_to_dict(cached),
+                        "from_cache": True,
+                        "cookie_warning": cookie_warning,
+                    }
 
+        def _store_probe(probed: MediaInfo, store_key: tuple[str, bool, str, str]) -> None:
+            with self._lock:
+                self._probe_cache[store_key] = probed
+                self._probe_cache.move_to_end(store_key)
+                while len(self._probe_cache) > self._max_probe_cache:
+                    evicted_key, _ = self._probe_cache.popitem(last=False)
+                    base_k = (evicted_key[0], evicted_key[1])
+                    if not any((k[0], k[1]) == base_k for k in self._probe_cache):
+                        self._latest_probe.pop(base_k, None)
+                self._latest_probe[(normalized, bool(allow_playlist))] = probed
+
+        proxy_val = self._service.get_settings().get("default_proxy")
         try:
             info = self._service.engine.probe(
                 normalized,
                 allow_playlist=bool(allow_playlist),
                 cookies_from_browser=browser_key or None,
                 cookies_file=Path(file_key) if file_key else None,
-                proxy=self._service.get_settings().get("default_proxy"),
+                proxy=proxy_val,
             )
-            with self._lock:
-                self._probe_cache[key] = info
-                self._probe_cache.move_to_end(key)
-                while len(self._probe_cache) > self._max_probe_cache:
-                    evicted_key, _ = self._probe_cache.popitem(last=False)
-                    base_k = (evicted_key[0], evicted_key[1])
-                    if not any((k[0], k[1]) == base_k for k in self._probe_cache):
-                        self._latest_probe.pop(base_k, None)
-                self._latest_probe[(normalized, bool(allow_playlist))] = info
-            return {"ok": True, "info": media_info_to_dict(info), "from_cache": False}
+            _store_probe(info, key)
+            return {
+                "ok": True,
+                "info": media_info_to_dict(info),
+                "from_cache": False,
+                "cookie_warning": cookie_warning,
+            }
         except Exception as exc:
+            err_cat = getattr(exc, "category", "")
+            # Graceful fallback: if browser/file cookies failed to read, retry publicly without cookies
+            if (browser_key or file_key) and err_cat in (
+                "cookie_access_failed",
+                "invalid_cookies_file",
+                "cookie_file_missing",
+            ):
+                try:
+                    fallback_info = self._service.engine.probe(
+                        normalized,
+                        allow_playlist=bool(allow_playlist),
+                        cookies_from_browser=None,
+                        cookies_file=None,
+                        proxy=proxy_val,
+                    )
+                    _store_probe(fallback_info, (normalized, bool(allow_playlist), "", ""))
+                    warn_msg = (
+                        f"Cookies could not be read ({exc}); inspected publicly without cookies."
+                    )
+                    self._log(f"[Cookies Warning] {warn_msg}", level="warn")
+                    return {
+                        "ok": True,
+                        "info": media_info_to_dict(fallback_info),
+                        "from_cache": False,
+                        "cookie_warning": warn_msg,
+                    }
+                except Exception:
+                    pass
+
             _LOGGER.warning("Inspect failed for URL: %s", exc)
             return {
                 "ok": False,
+                "platform": detected_platform,
                 "error": str(exc),
                 "suggestion": getattr(exc, "suggestion", None),
             }
@@ -497,7 +578,13 @@ class WebUIBridge:
                 file_types=("Cookies text file (*.txt)", "All files (*.*)"),
             )
             if res and len(res) > 0:
-                return {"ok": True, "path": str(res[0])}
+                chosen = Path(str(res[0]))
+                warning = validate_netscape_cookies_file(chosen)
+                return {
+                    "ok": warning is None,
+                    "path": str(chosen) if warning is None else None,
+                    "warning": warning,
+                }
             return {"ok": False, "path": None}
         except Exception as exc:
             return {"ok": False, "path": None, "error": str(exc)}
@@ -547,6 +634,7 @@ class WebUIBridge:
             "items": [queue_item_to_dict(it) for it in self._queue.items()],
             "running": self._queue.is_running,
             "pending_count": self._queue.pending_count,
+            "needs_auth_reattach_count": self._queue.needs_auth_reattach_count,
         }
 
     def _on_queue_change(self) -> None:
@@ -711,6 +799,11 @@ class WebUIBridge:
 
     def check_updates(self, install_engine: bool = True) -> dict[str, Any]:
         with self._lock:
+            if install_engine and self.has_active_work():
+                return {
+                    "ok": False,
+                    "error": "Cannot install engine updates while a download or queue is active. Wait until downloads finish.",
+                }
             if self._updating:
                 return {"ok": False, "error": "Update check already in progress."}
             self._updating = True
@@ -730,13 +823,23 @@ class WebUIBridge:
 
     def maybe_run_weekly_update(self) -> None:
         settings = self._service.get_settings()
-        if not settings.get("auto_update_engine", True):
+        auto_install = bool(settings.get("auto_update_engine", False))
+        check_releases = bool(settings.get("check_app_updates", True))
+        if not auto_install and not check_releases:
             return
-        if not should_run_weekly_check(float(settings.get("last_update_check_ts") or 0.0)):
+        last_ts = float(
+            settings.get("last_update_check_ts")
+            or settings.get("last_app_update_check_ts")
+            or 0.0
+        )
+        if not should_run_weekly_check(last_ts):
             return
 
         def _bg() -> None:
-            res = self.check_updates(install_engine=True)
+            if auto_install and self.has_active_work():
+                return
+            # Privacy-first: only auto-install if user explicitly opted into auto_update_engine
+            res = self.check_updates(install_engine=auto_install)
             if res.get("ok"):
                 self._emit("weekly_update_result", res)
 

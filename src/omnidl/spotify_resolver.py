@@ -80,6 +80,8 @@ class SpotifyCollection:
     creator: str | None = None
     cover_url: str | None = None
     tracks: list[SpotifyTrack] = field(default_factory=list)
+    total_track_count: int | None = None
+    truncated_limit_note: str | None = None
 
     @property
     def is_collection(self) -> bool:
@@ -119,29 +121,34 @@ def _pick_largest_image(images: Any) -> str | None:
     return best_url
 
 
-def parse_spotify_embed_html(html: str, kind: str, spotify_id: str) -> SpotifyCollection | None:
-    """Parse Spotify's embed page __NEXT_DATA__ JSON into tracks and collection metadata."""
+def _parse_spotify_embed_with_token(
+    html: str, kind: str, spotify_id: str
+) -> tuple[SpotifyCollection | None, str | None]:
+    """Parse Spotify's embed page __NEXT_DATA__ JSON into tracks, metadata, and optional anon token."""
     soup = BeautifulSoup(html, "html.parser")
     script = soup.find("script", attrs={"id": "__NEXT_DATA__"})
     if script is None:
-        return None
+        return None, None
     raw = script.string or script.get_text()
     if not raw:
-        return None
+        return None, None
     try:
         payload = json.loads(raw)
     except Exception:
-        return None
+        return None, None
 
-    entity = (
-        payload.get("props", {})
-        .get("pageProps", {})
-        .get("state", {})
-        .get("data", {})
-        .get("entity")
-    )
+    state = payload.get("props", {}).get("pageProps", {}).get("state", {})
+    entity = state.get("data", {}).get("entity")
     if not isinstance(entity, dict):
-        return None
+        return None, None
+
+    settings_obj = state.get("settings") or {}
+    session_obj = settings_obj.get("session") if isinstance(settings_obj, dict) else {}
+    anon_token = (
+        (session_obj.get("accessToken") if isinstance(session_obj, dict) else None)
+        or (settings_obj.get("accessToken") if isinstance(settings_obj, dict) else None)
+    )
+    access_token = str(anon_token).strip() if isinstance(anon_token, str) and anon_token.strip() else None
 
     title = str(entity.get("name") or entity.get("title") or "Spotify Media").strip()
     cover_url = _pick_largest_image(
@@ -172,18 +179,24 @@ def parse_spotify_embed_html(html: str, kind: str, spotify_id: str) -> SpotifyCo
             track_number=1,
             spotify_id=spotify_id,
         )
-        return SpotifyCollection(
-            kind="track",
-            spotify_id=spotify_id,
-            title=track.display_name,
-            creator=track.artist_display,
-            cover_url=cover_url,
-            tracks=[track],
+        return (
+            SpotifyCollection(
+                kind="track",
+                spotify_id=spotify_id,
+                title=track.display_name,
+                creator=track.artist_display,
+                cover_url=cover_url,
+                tracks=[track],
+                total_track_count=1,
+            ),
+            access_token,
         )
 
     # Album or Playlist
     creator = str(entity.get("subtitle") or "").strip() or None
     track_list = entity.get("trackList") or []
+    raw_total = entity.get("trackCount") or entity.get("totalTracks")
+    total_count = int(raw_total) if isinstance(raw_total, int) and raw_total > 0 else None
     tracks: list[SpotifyTrack] = []
     for idx, item in enumerate(track_list, start=1):
         if not isinstance(item, dict):
@@ -211,14 +224,152 @@ def parse_spotify_embed_html(html: str, kind: str, spotify_id: str) -> SpotifyCo
             )
         )
 
-    return SpotifyCollection(
-        kind=kind,
-        spotify_id=spotify_id,
-        title=title,
-        creator=creator,
-        cover_url=cover_url,
-        tracks=tracks,
+    return (
+        SpotifyCollection(
+            kind=kind,
+            spotify_id=spotify_id,
+            title=title,
+            creator=creator,
+            cover_url=cover_url,
+            tracks=tracks,
+            total_track_count=total_count or len(tracks),
+        ),
+        access_token,
     )
+
+
+def parse_spotify_embed_html(html: str, kind: str, spotify_id: str) -> SpotifyCollection | None:
+    """Parse Spotify's embed page __NEXT_DATA__ JSON into tracks and collection metadata."""
+    collection, _token = _parse_spotify_embed_with_token(html, kind, spotify_id)
+    return collection
+
+
+def _fetch_spotify_json_with_token(
+    url: str,
+    access_token: str,
+    *,
+    proxy: str | None = None,
+    timeout: float = 15.0,
+) -> dict[str, Any]:
+    ssl_ctx = ssl.create_default_context(cafile=certifi.where())
+    handlers: list[urllib.request.BaseHandler] = [urllib.request.HTTPSHandler(context=ssl_ctx)]
+    if proxy:
+        handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+    opener = urllib.request.build_opener(*handlers)
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": DEFAULT_USER_AGENT,
+            "Authorization": f"Bearer {access_token}",
+            "Accept": "application/json",
+        },
+    )
+    with opener.open(req, timeout=timeout) as resp:
+        data = json.loads(resp.read(4 * 1024 * 1024).decode("utf-8", errors="replace"))
+    return data if isinstance(data, dict) else {}
+
+
+def _paginate_spotify_playlist(
+    collection: SpotifyCollection,
+    access_token: str | None,
+    *,
+    proxy: str | None = None,
+    max_tracks: int = 2000,
+) -> None:
+    """Fetch tracks beyond Spotify's 100-item embed page cap using public web API pagination."""
+    token = access_token
+    if not token:
+        try:
+            _, raw_tok = _http_get_text(
+                "https://open.spotify.com/get_access_token?reason=transport&productType=web_player",
+                proxy=proxy,
+                timeout=10.0,
+            )
+            tok_data = json.loads(raw_tok)
+            cand = tok_data.get("accessToken") if isinstance(tok_data, dict) else None
+            if isinstance(cand, str) and cand.strip():
+                token = cand.strip()
+        except Exception:
+            token = None
+
+    if not token:
+        if len(collection.tracks) >= 100:
+            collection.truncated_limit_note = (
+                "Spotify's public embed returns the first 100 tracks only without an active API token."
+            )
+        return
+
+    offset = len(collection.tracks)
+    try:
+        while offset < max_tracks:
+            api_url = (
+                f"https://api.spotify.com/v1/playlists/{collection.spotify_id}/tracks"
+                f"?offset={offset}&limit=100"
+            )
+            page = _fetch_spotify_json_with_token(api_url, token, proxy=proxy)
+            total = page.get("total")
+            if isinstance(total, int) and total > 0:
+                collection.total_track_count = total
+            items = page.get("items") or []
+            if not isinstance(items, list) or not items:
+                break
+            added_this_page = 0
+            for entry in items:
+                track_obj = entry.get("track") if isinstance(entry, dict) else None
+                if not isinstance(track_obj, dict):
+                    continue
+                t_title = str(track_obj.get("name") or "").strip()
+                if not t_title:
+                    continue
+                artists = [
+                    str(a.get("name")).strip()
+                    for a in (track_obj.get("artists") or [])
+                    if isinstance(a, dict) and a.get("name")
+                ]
+                album_obj = track_obj.get("album") or {}
+                album_name = (
+                    str(album_obj.get("name")).strip()
+                    if isinstance(album_obj, dict) and album_obj.get("name")
+                    else None
+                )
+                track_cover = (
+                    _pick_largest_image(album_obj.get("images"))
+                    if isinstance(album_obj, dict)
+                    else None
+                ) or collection.cover_url
+                dur_ms = track_obj.get("duration_ms")
+                dur_sec = (
+                    float(dur_ms) / 1000.0
+                    if isinstance(dur_ms, (int, float)) and dur_ms > 0
+                    else None
+                )
+                collection.tracks.append(
+                    SpotifyTrack(
+                        title=t_title,
+                        artists=artists,
+                        album=album_name,
+                        duration_seconds=dur_sec,
+                        cover_url=track_cover,
+                        track_number=len(collection.tracks) + 1,
+                        spotify_id=str(track_obj.get("id") or "") or None,
+                    )
+                )
+                added_this_page += 1
+            offset += len(items)
+            if not page.get("next") or added_this_page == 0:
+                break
+        if (
+            collection.total_track_count
+            and len(collection.tracks) < collection.total_track_count
+        ):
+            collection.truncated_limit_note = (
+                f"Loaded {len(collection.tracks)} of {collection.total_track_count} Spotify tracks."
+            )
+    except Exception:
+        if len(collection.tracks) >= 100:
+            collection.truncated_limit_note = (
+                "Spotify's public embed returned the first 100 tracks only (API pagination unavailable)."
+            )
 
 
 def _http_get_text(url: str, *, proxy: str | None = None, timeout: float = 15.0) -> tuple[str, str]:
@@ -255,8 +406,10 @@ def fetch_spotify_metadata(url: str, *, proxy: str | None = None) -> SpotifyColl
     kind, spotify_id = parsed
     embed_url = f"https://open.spotify.com/embed/{kind}/{spotify_id}"
     _, embed_html = _http_get_text(embed_url, proxy=proxy)
-    collection = parse_spotify_embed_html(embed_html, kind, spotify_id)
+    collection, access_token = _parse_spotify_embed_with_token(embed_html, kind, spotify_id)
     if collection is not None and collection.tracks:
+        if kind == "playlist" and len(collection.tracks) >= 100:
+            _paginate_spotify_playlist(collection, access_token, proxy=proxy)
         return collection
 
     # Fallback: official oEmbed (works for single tracks)

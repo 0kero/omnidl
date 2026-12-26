@@ -225,6 +225,7 @@ def probe_media(
                 playlist_entries=pl_entries if collection.is_collection else [],
                 thumbnail_url=collection.cover_url,
                 webpage_url=url,
+                warning_note=collection.truncated_limit_note,
                 extractor="omnidl-spotify",
             )
         except Exception as exc:

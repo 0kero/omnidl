@@ -216,6 +216,7 @@ class MediaInfo:
     formats: list[FormatOption] = field(default_factory=list)
     manual_subtitles: list[str] = field(default_factory=list)
     auto_subtitles: list[str] = field(default_factory=list)
+    warning_note: str | None = None
     is_live: bool = False
     extractor: str = "unknown"
 

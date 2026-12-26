@@ -110,6 +110,14 @@ def classify_error(exc: Exception | str) -> OmniDLError:
             original_error=orig,
         )
 
+    if "does not look like a netscape format cookies file" in lower:
+        return AuthenticationRequiredError(
+            "The selected file is not a valid Netscape cookies.txt file.",
+            category="invalid_cookies_file",
+            suggestion="Export cookies using the 'Get cookies.txt LOCALLY' extension (Netscape format), not a plain text file.",
+            original_error=orig,
+        )
+
     if ("cookie" in lower or "cookies.txt" in lower) and any(
         token in lower for token in ("no such file", "does not exist", "file not found", "cannot find")
     ):
@@ -156,6 +164,19 @@ def classify_error(exc: Exception | str) -> OmniDLError:
                 "Either close all Edge/Chrome background tasks ('taskkill /F /IM msedge.exe'), "
                 "use Firefox ('--cookies-from-browser firefox'), or export a cookies.txt file "
                 "using the 'Get cookies.txt LOCALLY' browser extension and pass '--cookies cookies.txt'."
+            ),
+            original_error=orig,
+        )
+
+    if "instagram:story" in lower and any(
+        token in lower for token in ("log in", "login", "cookies", "authentication")
+    ):
+        return AuthenticationRequiredError(
+            "Instagram Stories require a logged-in Instagram session.",
+            category="auth_required",
+            suggestion=(
+                "Select 'Cookies: Firefox' or export a Netscape cookies.txt while logged into Instagram, "
+                "then Inspect again."
             ),
             original_error=orig,
         )

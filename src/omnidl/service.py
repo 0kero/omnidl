@@ -14,6 +14,7 @@ from .engine import DownloadEngine, preflight_storage_check
 from .ffmpeg_resolver import resolve_and_expose_ffmpeg
 from .format_selector import normalize_subtitle_langs, parse_rate_limit
 from .history import HistoryEntry, HistoryStore
+from .js_runtime import resolve_js_runtime
 from .logging_setup import get_log_file_path
 from .models import (
     AudioFormat,
@@ -53,6 +54,12 @@ def media_info_to_dict(info: MediaInfo) -> dict[str, Any]:
         if orig_bases
         else list(auto_subs)
     )
+    is_short_video = bool(
+        not info.is_playlist
+        and not info.is_live
+        and info.duration_seconds is not None
+        and 0 < info.duration_seconds <= 300
+    )
     return {
         "url": info.url,
         "title": info.title,
@@ -77,6 +84,8 @@ def media_info_to_dict(info: MediaInfo) -> dict[str, Any]:
         "auto_subtitles": auto_subs,
         "native_auto_subtitles": native_auto,
         "has_subtitles": bool(manual_subs or auto_subs),
+        "warning_note": info.warning_note,
+        "is_short_video": is_short_video,
         "is_live": info.is_live,
         "extractor": info.extractor,
         "suggested_mode": suggest_download_mode(info.url).value,
@@ -133,6 +142,7 @@ def queue_item_to_dict(item: QueueItem) -> dict[str, Any]:
         "audio_format": item.request.audio_format.value,
         "progress_percent": round(item.progress_percent, 1),
         "progress_message": item.progress_message,
+        "needs_auth_reattach": bool(item.needs_auth_reattach),
     }
 
 
@@ -142,7 +152,7 @@ class OmniDLService:
     def __init__(
         self,
         *,
-        app_version: str = "3.0.1",
+        app_version: str = "3.1.0",
         config_path: Path | None = None,
         history_store: HistoryStore | None = None,
         queue_store: QueueStore | None = None,
@@ -179,12 +189,15 @@ class OmniDLService:
     # ------------------------------------------------------------------
     def get_app_info(self) -> dict[str, Any]:
         ff = resolve_and_expose_ffmpeg(self._config.ffmpeg_location, auto_fetch=False)
+        js_rt = resolve_js_runtime()
         return {
             "version": self._app_version,
             "ytdlp_version": get_active_ytdlp_version(),
             "ffmpeg_available": ff.available,
             "ffmpeg_source": ff.source,
             "has_ffprobe": ff.has_ffprobe,
+            "js_runtime_available": js_rt.available,
+            "js_runtime_name": js_rt.name,
             "data_dir": str(get_data_dir()),
             "log_file": str(get_log_file_path()),
         }
@@ -204,7 +217,7 @@ class OmniDLService:
                 raise ValueError(f"Unknown setting '{key}'.")
             if key == "default_subtitle_langs":
                 value = normalize_subtitle_langs(value)
-            elif key == "default_subtitles":
+            elif key in ("default_subtitles", "short_video_best_quality"):
                 value = bool(value)
             elif key == "theme":
                 clean_theme = str(value or "").strip().lower()
