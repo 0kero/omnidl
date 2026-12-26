@@ -9,9 +9,18 @@ import threading
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from .models import AudioFormat, ClipRange, DownloadMode, DownloadRequest, VideoQuality
 from .updater import get_data_dir
+
+
+def _proxy_has_credentials(proxy: str | None) -> bool:
+    """Return True if a proxy URL contains embedded username/password credentials."""
+    if not proxy:
+        return False
+    parsed = urlparse(proxy)
+    return bool(parsed.username or parsed.password or "@" in (parsed.netloc or ""))
 
 
 def get_queue_db_path() -> Path:
@@ -19,7 +28,9 @@ def get_queue_db_path() -> Path:
 
 
 def serialize_download_request(req: DownloadRequest) -> str:
-    """Serialize a DownloadRequest to JSON while strictly excluding sensitive cookie file paths."""
+    """Serialize a DownloadRequest to JSON while strictly excluding cookie paths and proxy credentials."""
+    had_cookies_file = req.cookies_file is not None
+    had_auth_proxy = _proxy_has_credentials(req.proxy)
     payload: dict[str, Any] = {
         "url": req.url,
         "mode": req.mode.value,
@@ -40,10 +51,12 @@ def serialize_download_request(req: DownloadRequest) -> str:
         "clip": {"start": req.clip.start, "end": req.clip.end} if req.clip else None,
         "sponsorblock": req.sponsorblock,
         "cookies_from_browser": req.cookies_from_browser,
-        # Security: NEVER persist cookies_file path on disk across restarts
+        # Security: NEVER persist cookies_file paths or proxy credentials on disk across restarts
         "cookies_file": None,
         "auto_delete_cookies_file": False,
-        "proxy": req.proxy,
+        "had_cookies_file": had_cookies_file,
+        "had_auth_proxy": had_auth_proxy,
+        "proxy": None if had_auth_proxy else req.proxy,
         "rate_limit": req.rate_limit,
         "archive_file": str(req.archive_file) if req.archive_file else None,
         "concurrent_fragments": req.concurrent_fragments,
@@ -88,7 +101,7 @@ def deserialize_download_request(raw: str, fallback_url: str) -> DownloadRequest
 
     sub_langs = data.get("subtitle_langs")
     if not isinstance(sub_langs, list) or not all(isinstance(x, str) for x in sub_langs):
-        sub_langs = ["en", "en-orig", "ar"]
+        sub_langs = ["en", "ar"]
 
     archive_raw = data.get("archive_file")
     out_raw = data.get("output_dir")
@@ -212,10 +225,20 @@ class QueueStore:
                 status = str(row["status"])
                 msg = str(row["progress_message"])
                 pct = float(row["progress_percent"])
+                req_json = str(row["request_json"])
+                needs_auth_reattach = False
+                with contextlib.suppress(Exception):
+                    parsed_req = json.loads(req_json)
+                    if isinstance(parsed_req, dict):
+                        needs_auth_reattach = bool(
+                            parsed_req.get("had_cookies_file") or parsed_req.get("had_auth_proxy")
+                        )
                 if status == "running":
                     status = "pending"
                     pct = 0.0
                     msg = "Queued (restored)"
+                if status == "pending" and needs_auth_reattach:
+                    msg = "Re-select cookies.txt / auth before starting (not saved for security)"
                 out.append(
                     {
                         "item_id": str(row["item_id"]),
@@ -225,7 +248,8 @@ class QueueStore:
                         "status": status,
                         "progress_percent": pct,
                         "progress_message": msg,
-                        "request_json": str(row["request_json"]),
+                        "request_json": req_json,
+                        "needs_auth_reattach": needs_auth_reattach,
                     }
                 )
             return out

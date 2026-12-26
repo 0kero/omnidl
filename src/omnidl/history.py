@@ -15,6 +15,16 @@ from pathlib import Path
 from .models import DownloadMode, DownloadRequest, DownloadResult
 from .updater import get_data_dir
 
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _sanitize_csv_cell(value: object) -> str:
+    """Prevent spreadsheet formula injection (CSV injection) in Excel/LibreOffice."""
+    text = "" if value is None else str(value)
+    if text and text[0] in _CSV_FORMULA_PREFIXES:
+        return f"'{text}"
+    return text
+
 
 def get_history_db_path() -> Path:
     return get_data_dir() / "history.db"
@@ -258,17 +268,17 @@ class HistoryStore:
                         {
                             "id": e.id,
                             "created_at": e.created_at,
-                            "status": e.status,
-                            "platform": e.platform,
-                            "mode": e.mode,
-                            "format_summary": e.format_summary,
-                            "title": e.title,
-                            "url": e.url,
+                            "status": _sanitize_csv_cell(e.status),
+                            "platform": _sanitize_csv_cell(e.platform),
+                            "mode": _sanitize_csv_cell(e.mode),
+                            "format_summary": _sanitize_csv_cell(e.format_summary),
+                            "title": _sanitize_csv_cell(e.title),
+                            "url": _sanitize_csv_cell(e.url),
                             "total_size_bytes": e.total_size_bytes,
                             "elapsed_seconds": e.elapsed_seconds,
-                            "extractor_used": e.extractor_used,
-                            "file_paths": "; ".join(str(p) for p in e.file_paths),
-                            "error_message": e.error_message or "",
+                            "extractor_used": _sanitize_csv_cell(e.extractor_used),
+                            "file_paths": _sanitize_csv_cell("; ".join(str(p) for p in e.file_paths)),
+                            "error_message": _sanitize_csv_cell(e.error_message or ""),
                         }
                     )
             return len(entries)

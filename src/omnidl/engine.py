@@ -20,7 +20,7 @@ from .errors import (
 )
 from .fallback_extractor import download_direct_stream, fetch_and_extract_fallback
 from .ffmpeg_resolver import FFmpegInfo, ensure_ffmpeg_on_path, resolve_ffmpeg
-from .format_selector import SubtitlePlan, build_ytdlp_options, resolve_smart_subtitles
+from .format_selector import SubtitlePlan, build_ytdlp_options
 from .history import HistoryStore
 from .instagram_media import (
     download_instagram_album,
@@ -70,6 +70,8 @@ from .spotify_resolver import (
     fetch_spotify_metadata,
     is_spotify_url,
 )
+from .subtitle_service import is_subtitle_error as _is_subtitle_error
+from .subtitle_service import prepare_smart_subtitles
 from .updater import activate_engine_overlay
 from .url_utils import (
     detect_platform,
@@ -115,23 +117,6 @@ def preflight_storage_check(
         raise
     except OSError:
         pass
-
-
-def _is_subtitle_error(err_text: str) -> bool:
-    """Return True when a yt-dlp/FFmpeg error was caused by subtitle fetching or embedding."""
-    low = (err_text or "").lower()
-    if any(
-        needle in low
-        for needle in (
-            "unable to download video subtitles",
-            "ffmpegembedsubtitle",
-            "timedtext",
-            "subtitle",
-            "did not get any data blocks",
-        )
-    ):
-        return True
-    return "http error 429" in low or "too many requests" in low
 
 
 def _cleanup_cookies_file(path: Path | None) -> bool:
@@ -229,16 +214,21 @@ class DownloadEngine:
             if on_progress is not None:
                 on_progress(event)
 
-        try:
-            return self._execute_download(
-                request=request,
-                started=started,
-                emit=_emit,
-                cancel_event=cancel_event,
-            )
-        finally:
-            if request.auto_delete_cookies_file and request.cookies_file is not None:
-                _cleanup_cookies_file(request.cookies_file)
+        res = self._execute_download(
+            request=request,
+            started=started,
+            emit=_emit,
+            cancel_event=cancel_event,
+        )
+        # Only permanently delete cookies.txt after a genuinely successful download (never on fail/cancel!)
+        if (
+            request.auto_delete_cookies_file
+            and request.cookies_file is not None
+            and res.success
+            and not res.skipped
+        ):
+            _cleanup_cookies_file(request.cookies_file)
+        return res
 
     def _execute_download(
         self,
@@ -489,6 +479,9 @@ class DownloadEngine:
             if (
                 template_request.auto_delete_cookies_file
                 and template_request.cookies_file is not None
+                and summary.failed == 0
+                and summary.succeeded > 0
+                and not (cancel_event is not None and cancel_event.is_set())
             ):
                 _cleanup_cookies_file(template_request.cookies_file)
 
@@ -588,88 +581,15 @@ class DownloadEngine:
         effective_url = to_canonical_playlist_url(url) if effective_allow_playlist else url
         subtitle_plan = _subtitle_plan
 
-        # On playlists with subtitles enabled, prefer manual subtitles only to avoid YouTube HTTP 429 storms
-        if (
-            _subtitle_retry_stage == 0
-            and effective_allow_playlist
-            and effective_request.mode == DownloadMode.VIDEO
-            and effective_request.subtitles
-            and effective_request.write_auto_subtitles
-        ):
-            effective_request = replace(effective_request, write_auto_subtitles=False)
-            on_progress(
-                ProgressEvent(
-                    status="probing",
-                    message="Playlist subtitles: embedding available manual subtitles (avoiding auto-caption rate limits)...",
-                )
+        if _subtitle_retry_stage == 0:
+            effective_request, subtitle_plan = prepare_smart_subtitles(
+                yt_dlp=yt_dlp,
+                effective_url=effective_url,
+                effective_request=effective_request,
+                effective_allow_playlist=effective_allow_playlist,
+                impersonate_target=impersonate_target,
+                on_progress=on_progress,
             )
-
-        # Smart pre-download subtitle verification: only request tracks that actually exist
-        if (
-            _subtitle_retry_stage == 0
-            and effective_request.mode == DownloadMode.VIDEO
-            and effective_request.subtitles
-            and not effective_allow_playlist
-        ):
-            probe_opts: dict[str, Any] = {
-                "quiet": True,
-                "no_warnings": True,
-                "skip_download": True,
-                "noplaylist": True,
-                "socket_timeout": 20,
-                "logger": _SilentYtdlpLogger(),
-            }
-            if effective_request.cookies_from_browser:
-                probe_opts["cookiesfrombrowser"] = (
-                    effective_request.cookies_from_browser.strip().lower(),
-                )
-            elif effective_request.cookies_file:
-                probe_opts["cookiefile"] = str(Path(effective_request.cookies_file).expanduser())
-            if effective_request.proxy:
-                probe_opts["proxy"] = effective_request.proxy
-            if impersonate_target is not None:
-                probe_opts["impersonate"] = impersonate_target
-
-            try:
-                with yt_dlp.YoutubeDL(probe_opts) as pydl:
-                    pinfo = pydl.extract_info(effective_url, download=False)
-                if isinstance(pinfo, dict) and (
-                    "subtitles" in pinfo or "automatic_captions" in pinfo
-                ):
-                    raw_m = pinfo.get("subtitles") or {}
-                    raw_a = pinfo.get("automatic_captions") or {}
-                    manual_keys = list(raw_m.keys()) if isinstance(raw_m, dict) else []
-                    auto_keys = list(raw_a.keys()) if isinstance(raw_a, dict) else []
-                    subtitle_plan = resolve_smart_subtitles(
-                        effective_request.subtitle_langs,
-                        manual_keys,
-                        auto_keys,
-                        allow_auto=effective_request.write_auto_subtitles,
-                    )
-                    if not subtitle_plan.selected_langs:
-                        effective_request = replace(effective_request, subtitles=False)
-                        on_progress(
-                            ProgressEvent(
-                                status="probing",
-                                message="No matching subtitles available on this video; downloading video cleanly...",
-                            )
-                        )
-                    else:
-                        effective_request = replace(
-                            effective_request,
-                            subtitle_langs=subtitle_plan.selected_langs,
-                            write_auto_subtitles=subtitle_plan.needs_auto_captions,
-                        )
-                        langs_str = ", ".join(subtitle_plan.selected_langs)
-                        if subtitle_plan.skipped_langs:
-                            skipped_str = ", ".join(subtitle_plan.skipped_langs)
-                            msg = f"Embedding available subtitles: {langs_str} (not available: {skipped_str})"
-                        else:
-                            msg = f"Embedding verified subtitles: {langs_str}"
-                        on_progress(ProgressEvent(status="probing", message=msg))
-            except Exception:
-                # If pre-check fails, proceed with normal download + subtitle fail-safe below
-                pass
 
         def _track_file(path_str: Any) -> None:
             if not isinstance(path_str, str) or not path_str:

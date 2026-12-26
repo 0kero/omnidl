@@ -7,8 +7,9 @@ import threading
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from pathlib import Path
 
-from .engine import DownloadEngine
+from .engine import DownloadEngine, _cleanup_cookies_file
 from .models import DownloadRequest, DownloadResult, ProgressEvent
 from .queue_store import (
     QueueStore,
@@ -29,6 +30,7 @@ class QueueItem:
     progress_percent: float = 0.0
     progress_message: str = "Queued"
     result: DownloadResult | None = None
+    needs_auth_reattach: bool = False
 
     @property
     def display_title(self) -> str:
@@ -89,6 +91,7 @@ class QueueManager:
                         status=row["status"],
                         progress_percent=row["progress_percent"],
                         progress_message=row["progress_message"],
+                        needs_auth_reattach=bool(row.get("needs_auth_reattach", False)),
                     )
                 )
             except Exception:
@@ -123,7 +126,14 @@ class QueueManager:
     @property
     def is_running(self) -> bool:
         with self._lock:
-            return self._worker is not None and self._worker.is_alive()
+            return self._worker is not None
+
+    @property
+    def needs_auth_reattach_count(self) -> int:
+        with self._lock:
+            return sum(
+                1 for it in self._items if it.status == "pending" and it.needs_auth_reattach
+            )
 
     @property
     def pending_count(self) -> int:
@@ -234,11 +244,12 @@ class QueueManager:
 
     def start(self) -> bool:
         with self._lock:
-            if self._worker is not None and self._worker.is_alive():
-                return False
             if not any(it.status == "pending" for it in self._items):
                 return False
             self._stop_requested = False
+            if self._worker is not None:
+                # Active worker holds the loop and will pick up newly pending items atomically
+                return True
             self._worker = threading.Thread(target=self._run_loop, daemon=True)
             self._worker.start()
         self._notify_change()
@@ -258,24 +269,47 @@ class QueueManager:
         if worker is not None:
             worker.join(timeout=timeout)
 
-    def _next_pending(self) -> QueueItem | None:
-        with self._lock:
-            if self._stop_requested:
-                return None
-            for item in self._items:
-                if item.status == "pending":
-                    return item
+    def _next_pending_locked(self) -> QueueItem | None:
+        if self._stop_requested:
             return None
+        for item in self._items:
+            if item.status == "pending":
+                return item
+        return None
+
+    def _maybe_cleanup_deferred_cookie_file(self, cookie_path: Path | None) -> bool:
+        """Delete a shared cookies.txt ONLY when every queue item using it succeeded with zero pending/failed."""
+        if cookie_path is None:
+            return False
+        resolved_target = Path(cookie_path).expanduser().resolve()
+        with self._lock:
+            related = [
+                it
+                for it in self._items
+                if it.request.cookies_file is not None
+                and Path(it.request.cookies_file).expanduser().resolve() == resolved_target
+            ]
+            if not related:
+                return False
+            if any(it.status in ("pending", "running", "failed", "cancelled") for it in related):
+                return False
+            if not any(it.status == "completed" for it in related):
+                return False
+            if not any(it.request.auto_delete_cookies_file for it in related):
+                return False
+        return _cleanup_cookies_file(resolved_target)
 
     def _run_loop(self) -> None:
         try:
             while True:
-                item = self._next_pending()
-                if item is None:
-                    break
-
-                cancel_ev = threading.Event()
                 with self._lock:
+                    item = self._next_pending_locked()
+                    if item is None:
+                        # Atomically clear _worker under lock so start() can never race with exit
+                        self._worker = None
+                        self._active_cancel = None
+                        break
+                    cancel_ev = threading.Event()
                     self._active_cancel = cancel_ev
                     item.status = "running"
                     item.progress_percent = 0.0
@@ -290,8 +324,10 @@ class QueueManager:
                         with contextlib.suppress(Exception):
                             self._on_progress(_it, ev)
 
+                # Never let a single queue item prematurely delete a shared cookies.txt
+                per_item_req = replace(item.request, auto_delete_cookies_file=False)
                 res = self._engine.download(
-                    item.request,
+                    per_item_req,
                     on_progress=_handle_progress,
                     cancel_event=cancel_ev,
                 )
@@ -304,6 +340,7 @@ class QueueManager:
                         item.status = "skipped" if res.skipped else "completed"
                         item.progress_percent = 100.0
                         item.progress_message = "Skipped" if res.skipped else "Done"
+                        item.needs_auth_reattach = False
                     elif res.error_category == "cancelled":
                         item.status = "cancelled"
                         item.progress_message = "Cancelled"
@@ -312,13 +349,17 @@ class QueueManager:
                         item.progress_message = res.error_message or "Failed"
                     self._active_cancel = None
 
+                if item.request.auto_delete_cookies_file and item.request.cookies_file is not None:
+                    self._maybe_cleanup_deferred_cookie_file(item.request.cookies_file)
+
                 if self._on_item_finished is not None:
                     with contextlib.suppress(Exception):
                         self._on_item_finished(item, res)
                 self._notify_change()
         finally:
             with self._lock:
-                self._worker = None
+                if self._worker is threading.current_thread():
+                    self._worker = None
                 self._active_cancel = None
             self._notify_change()
             if self._on_queue_idle is not None:
