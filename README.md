@@ -1,4 +1,4 @@
-# OmniDL v3.0 — Universal Video, Audio, Spotify & Instagram Downloader
+# OmniDL v3.1 — Universal Video, Audio, Spotify & Instagram Downloader
 
 [![CI](https://github.com/0kero/omnidl/actions/workflows/ci.yml/badge.svg)](https://github.com/0kero/omnidl/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -8,28 +8,41 @@
 
 **OmniDL** is a modern, privacy-first media downloader shipped as a **native Windows Desktop App** (powered by Edge WebView2 with zero Electron bloat), an interactive **Rich CLI**, and a UI-agnostic Python service (`OmniDLService`) — supporting **1,800+ websites**, Spotify tracks/playlists, Instagram photo albums & Reels, precision clipping, persistent queues, and WhatsApp-ready MP4 output.
 
+> **How Spotify Downloads Work:** OmniDL **never** decrypts or bypasses Spotify DRM. For Spotify track, album, and public playlist URLs, OmniDL reads the public metadata and automatically matches & downloads the audio from **YouTube / YouTube Music**, then writes Spotify's title, artist, album, and cover art tags via Mutagen. Because audio is matched on YouTube Music, rare tracks may occasionally differ from Spotify's studio master.
+
 ---
 
-## Why OmniDL v3.0?
+## Interface Preview
+
+> *Add your screenshots to `docs/screenshots/` (`download.png` & `settings.png`) to showcase the Desktop UI right here on GitHub!*
+>
+> | Download & Live Preview | 4 Calm Color Palettes + Smart Settings |
+> | :---: | :---: |
+> | *Modern Edge WebView2 UI with Per-Monitor DPI v2 ClearType, instant thumbnail & size preview, Auto-Best for Reels/Shorts (<5m), and smart per-video subtitle chips.* | *Graphite Indigo, Carbon Nordic, Obsidian Sage & Classic Dark — synced seamlessly with Windows 11's native titlebar.* |
+
+---
+
+## Why OmniDL v3.1?
 
 - **Modern Native Windows App (Zero Electron Bloat):** Built on Windows 11's native Edge WebView2 with **Per-Monitor DPI v2** razor-sharp ClearType typography, native Windows 11 caption color syncing, and **4 calm color palettes** (**Graphite Indigo**, **Carbon Nordic**, **Obsidian Sage**, and **Classic Dark**) in both Dark and Light modes.
-- **Know Before You Download:** Instant auto-inspect on `Ctrl+V` shows a rich thumbnail preview, available resolutions, and **live estimated file size** before you click Download.
-- **WhatsApp & Mobile-Ready Reels:** Automatically detects and converts incompatible VP9/AV1/HEVC/Opus or broken-SAR Reels into universal **`H.264 (yuv420p) + AAC + faststart`** MP4 with exact `9:16` proportions.
-- **100% Local & Privacy-First:** Zero telemetry, zero cloud servers, strict cookie hygiene (optional 1-click **Auto-delete `cookies.txt`** after download), and privacy-redacted rotating logs.
-- **Stays Fresh Automatically:** Weekly or 1-click SHA-256 verified `yt-dlp` engine self-updates directly inside the frozen `OmniDL.exe`, plus automatic GitHub Releases notifications.
+- **Ready Out of the Box on Clean PCs:** Bundles **`FFmpeg`**, **`FFprobe`**, **`Deno` (JavaScript Runtime for full YouTube EJS formats)**, **`yt-dlp`**, and **`curl-cffi`** — zero manual setup required.
+- **Know Before You Download:** Instant auto-inspect on `Ctrl+V` shows a rich thumbnail preview, available resolutions, available subtitle tracks, and **live estimated file size** before you click Download.
+- **WhatsApp & Mobile-Ready Reels:** Automatically selects **Best** quality for short videos & Reels (`< 5 min`) and converts incompatible VP9/AV1/HEVC/Opus or broken-SAR Reels into universal **`H.264 (yuv420p) + AAC + faststart`** MP4 with exact `9:16` proportions.
+- **100% Local & Privacy-First:** Zero telemetry, zero silent auto-execution of downloaded updates (`auto_update_engine` is **opt-in / off by default**), strict cookie & proxy-credential hygiene (optional permanent `cookies.txt` deletion **only after successful downloads**), CSV formula-injection protection, and privacy-redacted rotating logs.
+- **Exact-Pinned Engine Updates:** 1-click SHA-256 verified `yt-dlp` updates automatically resolve the exact compatible `yt-dlp-ejs` version declared in `requires_dist` and block mid-download swaps.
 
 ---
 
 ## Download & Install (Windows — No Python Required)
 
 1. Open [**Releases**](https://github.com/0kero/omnidl/releases) and download either:
-   - **`OmniDL-v3.0.1-Setup.exe`** *(Recommended — per-user installer into `%LOCALAPPDATA%\Programs\OmniDL`, registers in Windows Search, Start Menu, Desktop & Installed Apps with clean uninstall, no admin rights required)*, **or**
-   - **`OmniDL-v3.0.1-Windows.zip`** *(Portable — extract anywhere and launch `OmniDL.exe`)*.
+   - **`OmniDL-v3.1.0-Setup.exe`** *(Recommended — per-user installer into `%LOCALAPPDATA%\Programs\OmniDL`, registers in Windows Search, Start Menu, Desktop & Installed Apps with clean uninstall, no admin rights required)*, **or**
+   - **`OmniDL-v3.1.0-Windows.zip`** *(Portable — extract anywhere and launch `OmniDL.exe`)*.
 2. *(Optional)* Verify file integrity against `SHA256SUMS.txt`:
    ```powershell
-   Get-FileHash .\OmniDL-v3.0.1-Setup.exe -Algorithm SHA256
+   Get-FileHash .\OmniDL-v3.1.0-Setup.exe -Algorithm SHA256
    ```
-3. Launch **OmniDL** from Windows Search or your Desktop — `FFmpeg`, `FFprobe`, `yt-dlp`, `curl-cffi`, and the modern WebView2 desktop interface work out of the box!
+3. Launch **OmniDL** from Windows Search or your Desktop — `FFmpeg`, `FFprobe`, `Deno`, `yt-dlp`, `curl-cffi`, and the modern WebView2 desktop interface work out of the box!
 
 > **Windows SmartScreen Note:** Because OmniDL is an independent open-source project without a paid code-signing certificate, Windows Defender SmartScreen may show *"Windows protected your PC"* on first launch. Click **More info → Run anyway** (or build locally from source with `python build_desktop.py --install`).
 

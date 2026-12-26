@@ -8,6 +8,7 @@ import pytest
 
 from omnidl.doctor import run_doctor
 from omnidl.ffmpeg_resolver import FFmpegInfo
+from omnidl.js_runtime import JSRuntimeInfo
 
 
 def test_run_doctor_healthy_with_ffmpeg_and_packages(
@@ -21,6 +22,10 @@ def test_run_doctor_healthy_with_ffmpeg_and_packages(
     monkeypatch.setattr(
         "omnidl.doctor.resolve_ffmpeg",
         lambda auto_fetch=False: FFmpegInfo(ffmpeg_path=ff, ffprobe_path=fp, source="test"),
+    )
+    monkeypatch.setattr(
+        "omnidl.doctor.resolve_js_runtime",
+        lambda: JSRuntimeInfo(name="deno", path=ff, source="bundled"),
     )
     monkeypatch.setattr(
         "omnidl.doctor._pkg_version",

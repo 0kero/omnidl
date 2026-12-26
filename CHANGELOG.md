@@ -2,6 +2,28 @@
 
 All notable changes to **OmniDL** are documented in this file.
 
+## [3.1.0] — 2026-12-26 (Security Hardening, Deno JS Runtime, Short-Video Auto-Best & Spotify Pagination)
+### Added
+- **Bundled Deno JavaScript Runtime (`js_runtime.py`, `doctor.py`, `build_desktop.py`, `release.yml`)**: Detects and exposes bundled `deno.exe` (or system `deno`/`node`/`bun`/`qjs`) on `PATH` for full YouTube EJS format extraction on clean Windows PCs, with a dedicated `omnidl doctor` health check.
+- **Auto-Best Quality for Short Videos & Reels (`< 5 min`)**: Added `UserConfig.short_video_best_quality` (enabled by default, configurable in Settings) to automatically select **Best** quality for short social videos/Reels and restore your default quality for longer videos.
+- **Spotify Playlist Pagination (>100 Tracks)**: Automatically attempts public Spotify Web API pagination beyond the 100-track embed page cap and surfaces a transparent notice if Spotify restricts anonymous pagination.
+- **Auto Re-Inspect on Cookie Change + Netscape Format Validation**: Selecting or changing cookies automatically re-inspects the current URL, validates Netscape `cookies.txt` format upfront, and gracefully falls back to public inspection when browser cookies are locked or invalid.
+- **Queue Restart Auth Warning**: Safely flags restored queue items that originally used `cookies.txt` or an authenticated proxy (without persisting paths or credentials) so the user knows to re-select cookies if needed.
+
+### Security & Fixed
+- **Cookie Auto-Delete Data-Loss Fix (`engine.py`, `queue_manager.py`)**: Permanently deletes `cookies.txt` **only after genuinely successful downloads** (never on failure or cancellation); in Queue mode, defers deletion until every queue item sharing that file finishes successfully.
+- **CSV Formula Injection Protection (`history.py`)**: Prefixes exported CSV cells beginning with `=`, `+`, `-`, `@`, `\t`, or `\r` with `'` to prevent spreadsheet formula execution.
+- **Zero Plaintext Proxy Credentials in `queue.db` (`queue_store.py`)**: Strips proxy URLs containing `username:password@` before writing to SQLite.
+- **Privacy-First Opt-In Engine Auto-Updates (`config.py`, `bridge.py`)**: Changed `auto_update_engine` default to `False` (weekly checks notify without downloading/executing code unless the user opts in), and blocked `install_engine` while any download or queue is active.
+- **Exact `yt-dlp-ejs` Version Pinning (`updater.py`)**: Parses `yt-dlp`'s `requires_dist` metadata from PyPI to download the exact required `yt-dlp-ejs` release instead of blindly pulling an incompatible latest version.
+- **`QueueManager.start()` Worker-Exit Race Fix (`queue_manager.py`)**: Atomically clears `_worker` under `_lock` after checking for pending items so newly queued links can never be stranded in `pending`.
+- **Instagram Stories Error Clarity & Platform Pill**: Shows detected platform badge (`Instagram`) on inspection failures and displays clear GUI guidance for login-gated Instagram Stories.
+
+### Refactored
+- Extracted smart subtitle verification into `src/omnidl/subtitle_service.py` and pure UI helpers into `src/omnidl/webui/static/utils.js`.
+
+---
+
 ## [3.0.1] — 2026-12-26 (Smart Subtitles & Playlist UX Polish)
 ### Added
 - **Smart Pre-Download Subtitles Engine (`format_selector.py`, `probe_service.py`, `engine.py`)**:
