@@ -47,13 +47,15 @@ def main() -> int:
         import logging
 
         from omnidl.ffmpeg_resolver import resolve_and_expose_ffmpeg
+        from omnidl.js_runtime import resolve_and_expose_js_runtime
         from omnidl.logging_setup import configure_logging
         from omnidl.updater import activate_engine_overlay
 
         configure_logging()
-        logging.getLogger("omnidl").info("Launching OmniDL v3.0 desktop application.")
+        logging.getLogger("omnidl").info("Launching OmniDL v3.1 desktop application.")
         activate_engine_overlay()
         resolve_and_expose_ffmpeg(auto_fetch=False)
+        resolve_and_expose_js_runtime()
 
         from omnidl.webui import launch_modern_gui
 

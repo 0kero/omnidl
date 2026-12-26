@@ -128,6 +128,32 @@ def _bundle_ffmpeg(ffmpeg_path: Path, ffprobe_path: Path | None) -> None:
         print(f"Bundled ffprobe.exe -> {bin_dir / 'ffprobe.exe'}")
 
 
+def _bundle_deno() -> Path | None:
+    """Bundle deno.exe into dist/OmniDL/bin/ for full YouTube EJS support on clean Windows PCs."""
+    sys.path.insert(0, str(SRC))
+    from omnidl.js_runtime import download_windows_deno_binary, resolve_js_runtime
+
+    bin_dir = DIST_APP / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+
+    existing = resolve_js_runtime()
+    if existing.available and existing.name == "deno" and existing.path is not None:
+        dest = bin_dir / "deno.exe"
+        shutil.copy2(existing.path, dest)
+        print(f"Bundled deno.exe ({existing.source}) -> {dest}")
+        return dest
+
+    try:
+        cached = download_windows_deno_binary(ROOT / "build" / "deno_cache")
+        dest = bin_dir / "deno.exe"
+        shutil.copy2(cached, dest)
+        print(f"Bundled deno.exe (downloaded official release) -> {dest}")
+        return dest
+    except Exception as exc:
+        print(f"Warning: Could not bundle deno.exe ({exc}). YouTube EJS will rely on system Deno/Node.")
+        return None
+
+
 def _create_windows_shortcut(
     *,
     shortcut_path: Path,
@@ -224,6 +250,11 @@ def main() -> int:
         action="store_true",
         help="Install an already-built dist/OmniDL bundle as a native Windows App without rebuilding.",
     )
+    parser.add_argument(
+        "--skip-deno",
+        action="store_true",
+        help="Skip bundling deno.exe into dist/OmniDL/bin/.",
+    )
     args = parser.parse_args()
 
     if args.install_only:
@@ -245,6 +276,8 @@ def main() -> int:
     ffmpeg_path, ffprobe_path = _ensure_ffmpeg_binaries()
     exe_path = _run_pyinstaller(ico_path)
     _bundle_ffmpeg(ffmpeg_path, ffprobe_path)
+    if not args.skip_deno:
+        _bundle_deno()
 
     if args.install:
         sys.path.insert(0, str(SRC))

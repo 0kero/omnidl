@@ -44,8 +44,10 @@ jobs:
             "dist\OmniDL\OmniDL.exe",
             "dist\OmniDL\bin\ffmpeg.exe",
             "dist\OmniDL\bin\ffprobe.exe",
+            "dist\OmniDL\bin\deno.exe",
             "dist\OmniDL\_internal\omnidl\webui\static\index.html",
             "dist\OmniDL\_internal\omnidl\webui\static\styles.css",
+            "dist\OmniDL\_internal\omnidl\webui\static\utils.js",
             "dist\OmniDL\_internal\omnidl\webui\static\app.js"
           )
           foreach ($f in $required) {

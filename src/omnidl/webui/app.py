@@ -12,6 +12,7 @@ from pathlib import Path
 from .. import __version__
 from ..config import load_config
 from ..ffmpeg_resolver import resolve_and_expose_ffmpeg
+from ..js_runtime import resolve_and_expose_js_runtime
 from ..logging_setup import configure_logging
 from ..service import OmniDLService
 from .bridge import WebUIBridge, apply_windows_titlebar_theme, apply_windows_window_icon
@@ -76,6 +77,7 @@ def launch_modern_gui() -> None:
 
     cfg = load_config()
     resolve_and_expose_ffmpeg(cfg.ffmpeg_location, auto_fetch=False)
+    resolve_and_expose_js_runtime()
 
     static_dir = _resolve_webui_static_dir()
     index_html = static_dir / "index.html"

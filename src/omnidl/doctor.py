@@ -9,6 +9,7 @@ import sys
 from dataclasses import dataclass, field
 
 from .ffmpeg_resolver import resolve_ffmpeg
+from .js_runtime import resolve_js_runtime
 
 
 @dataclass
@@ -95,7 +96,22 @@ def run_doctor(*, auto_fetch_ffmpeg: bool = False) -> DoctorReport:
                 )
             )
 
-    # 4. curl_cffi (TLS impersonation for Cloudflare/TikTok/anti-bot sites)
+    # 4. JavaScript Runtime (Deno / Node — required by yt-dlp-ejs for full YouTube formats)
+    js_rt = resolve_js_runtime()
+    checks.append(
+        CheckItem(
+            name="JavaScript Runtime (YouTube EJS)",
+            status="ok" if js_rt.available else "warn",
+            detail=f"{js_rt.name} via {js_rt.source} ({js_rt.path})"
+            if js_rt.available
+            else "No JS runtime (Deno/Node) found — some YouTube qualities may be missing",
+            fix_hint=None
+            if js_rt.available
+            else "Install Deno: winget install DenoLand.Deno  (or Node.js)",
+        )
+    )
+
+    # 5. curl_cffi (TLS impersonation for Cloudflare/TikTok/anti-bot sites)
     cffi_ver = _pkg_version("curl_cffi", "curl-cffi")
     checks.append(
         CheckItem(

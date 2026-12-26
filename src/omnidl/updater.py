@@ -18,14 +18,17 @@ from pathlib import Path
 from typing import Any
 
 import certifi
+from packaging.requirements import InvalidRequirement, Requirement
+from packaging.specifiers import SpecifierSet
 from packaging.version import InvalidVersion, Version
 from platformdirs import user_data_dir
 
 WEEK_SECONDS = 7 * 24 * 60 * 60
 PYPI_URL_TEMPLATE = "https://pypi.org/pypi/{package}/json"
+PYPI_VERSION_URL_TEMPLATE = "https://pypi.org/pypi/{package}/{version}/json"
 GITHUB_REPO = "0kero/omnidl"
 GITHUB_LATEST_RELEASE_URL = "https://api.github.com/repos/{repo}/releases/latest"
-UPDATER_USER_AGENT = "OmniDL-Updater/3.0.0"
+UPDATER_USER_AGENT = "OmniDL-Updater/3.1.0"
 OVERLAY_PACKAGES = ("yt-dlp", "yt-dlp-ejs")
 
 
@@ -175,15 +178,17 @@ def _fetch_json(url: str, *, timeout: float = 12.0) -> dict[str, Any]:
     return data
 
 
-def _select_pure_python_wheel(package: str, payload: dict[str, Any]) -> WheelArtifact | None:
-    version = str((payload.get("info") or {}).get("version") or "").strip()
-    if not version:
-        return None
-    urls = payload.get("urls") or []
-    for entry in urls:
+def _select_wheel_from_entries(
+    package: str,
+    version: str,
+    entries: list[Any],
+) -> WheelArtifact | None:
+    for entry in entries:
         if not isinstance(entry, dict):
             continue
         if entry.get("packagetype") != "bdist_wheel":
+            continue
+        if entry.get("yanked"):
             continue
         filename = str(entry.get("filename") or "")
         if filename.endswith("none-any.whl"):
@@ -194,8 +199,76 @@ def _select_pure_python_wheel(package: str, payload: dict[str, Any]) -> WheelArt
     return None
 
 
+def _select_pure_python_wheel(package: str, payload: dict[str, Any]) -> WheelArtifact | None:
+    version = str((payload.get("info") or {}).get("version") or "").strip()
+    if not version:
+        return None
+    urls = payload.get("urls") or []
+    return _select_wheel_from_entries(package, version, urls)
+
+
+def extract_ejs_specifier(ytdlp_payload: dict[str, Any]) -> str | None:
+    """Extract the exact/compatible yt-dlp-ejs version specifier from yt-dlp's requires_dist."""
+    requires_dist = (ytdlp_payload.get("info") or {}).get("requires_dist") or []
+    if not isinstance(requires_dist, list):
+        return None
+    for raw_req in requires_dist:
+        if not isinstance(raw_req, str):
+            continue
+        try:
+            req = Requirement(raw_req)
+        except InvalidRequirement:
+            continue
+        norm_name = req.name.lower().replace("_", "-")
+        if norm_name == "yt-dlp-ejs":
+            spec = str(req.specifier).strip()
+            return spec or None
+    return None
+
+
+def _resolve_ejs_wheel(
+    spec_str: str | None,
+    *,
+    timeout: float = 12.0,
+) -> WheelArtifact | None:
+    """Fetch the exact yt-dlp-ejs wheel version required by yt-dlp (never blindly mismatched)."""
+    if spec_str:
+        spec_set = SpecifierSet(spec_str)
+        # Fast path: exact pin such as '==0.9.0'
+        exact_pins = [s.version for s in spec_set if s.operator in ("==", "===")]
+        if len(exact_pins) == 1 and len(list(spec_set)) == 1:
+            pinned_ver = exact_pins[0]
+            pinned_payload = _fetch_json(
+                PYPI_VERSION_URL_TEMPLATE.format(package="yt-dlp-ejs", version=pinned_ver),
+                timeout=timeout,
+            )
+            return _select_pure_python_wheel("yt-dlp-ejs", pinned_payload)
+
+        # Range specifier (e.g. '>=0.8.0,<0.10.0'): pick highest matching non-yanked release
+        ejs_payload = _fetch_json(PYPI_URL_TEMPLATE.format(package="yt-dlp-ejs"), timeout=timeout)
+        releases = ejs_payload.get("releases") or {}
+        matching: list[tuple[Version, str, list[Any]]] = []
+        if isinstance(releases, dict):
+            for ver_str, files in releases.items():
+                if not isinstance(files, list) or not files:
+                    continue
+                parsed = _parse_version_safe(ver_str)
+                if parsed is not None and parsed in spec_set:
+                    matching.append((parsed, ver_str, files))
+        matching.sort(key=lambda item: item[0], reverse=True)
+        for _ver_obj, ver_str, files in matching:
+            art = _select_wheel_from_entries("yt-dlp-ejs", ver_str, files)
+            if art is not None:
+                return art
+        return None
+
+    # No pin declared: fall back to latest pure-Python wheel
+    ejs_payload = _fetch_json(PYPI_URL_TEMPLATE.format(package="yt-dlp-ejs"), timeout=timeout)
+    return _select_pure_python_wheel("yt-dlp-ejs", ejs_payload)
+
+
 def check_for_updates(*, timeout: float = 12.0) -> UpdateCheckResult:
-    """Query PyPI for the latest yt-dlp (and yt-dlp-ejs) wheel releases."""
+    """Query PyPI for the latest yt-dlp and its exact compatible yt-dlp-ejs wheel release."""
     current = get_active_ytdlp_version()
     try:
         main_payload = _fetch_json(PYPI_URL_TEMPLATE.format(package="yt-dlp"), timeout=timeout)
@@ -210,10 +283,9 @@ def check_for_updates(*, timeout: float = 12.0) -> UpdateCheckResult:
             )
 
         artifacts = [main_wheel]
-        # Best-effort fetch companion yt-dlp-ejs pure-Python wheel
+        ejs_spec = extract_ejs_specifier(main_payload)
         try:
-            ejs_payload = _fetch_json(PYPI_URL_TEMPLATE.format(package="yt-dlp-ejs"), timeout=timeout)
-            ejs_wheel = _select_pure_python_wheel("yt-dlp-ejs", ejs_payload)
+            ejs_wheel = _resolve_ejs_wheel(ejs_spec, timeout=timeout)
             if ejs_wheel is not None:
                 artifacts.append(ejs_wheel)
         except Exception:

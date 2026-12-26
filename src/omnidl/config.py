@@ -30,6 +30,7 @@ class UserConfig:
     organize_by_platform: bool = False
     default_mode: str = DownloadMode.VIDEO.value
     default_quality: str = VideoQuality.BEST.value
+    short_video_best_quality: bool = True
     default_audio_format: str = AudioFormat.MP3.value
     default_audio_bitrate: str = "192"
     default_subtitles: bool = False
@@ -42,7 +43,7 @@ class UserConfig:
     embed_thumbnail: bool = True
     embed_metadata: bool = True
     ffmpeg_location: str | None = None
-    auto_update_engine: bool = True
+    auto_update_engine: bool = False
     last_update_check_ts: float = 0.0
     check_app_updates: bool = True
     last_app_update_check_ts: float = 0.0
