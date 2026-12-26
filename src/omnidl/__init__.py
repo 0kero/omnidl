@@ -1,9 +1,11 @@
 """OmniDL — Universal Python Video & Audio Downloader."""
 
 from .updater import (
+    AppUpdateCheckResult,
     UpdateCheckResult,
     UpdateInstallResult,
     activate_engine_overlay,
+    check_for_app_update,
     check_for_updates,
     get_active_ytdlp_version,
     install_update,
@@ -43,12 +45,14 @@ from .models import (  # noqa: E402
     VideoQuality,
 )
 from .queue_manager import QueueItem, QueueManager  # noqa: E402
+from .queue_store import QueueStore  # noqa: E402
 from .size_estimator import SizeEstimate, estimate_download_size, format_size_bytes  # noqa: E402
 
-__version__ = "2.4.1"
+__version__ = "2.9.0"
 
 __all__ = [
     "__version__",
+    "AppUpdateCheckResult",
     "AudioFormat",
     "AuthenticationRequiredError",
     "BatchSummary",
@@ -72,6 +76,7 @@ __all__ = [
     "ProgressEvent",
     "QueueItem",
     "QueueManager",
+    "QueueStore",
     "RateLimitedError",
     "SizeEstimate",
     "UnavailableMediaError",
@@ -81,6 +86,7 @@ __all__ = [
     "UserConfig",
     "VideoQuality",
     "activate_engine_overlay",
+    "check_for_app_update",
     "check_for_updates",
     "estimate_download_size",
     "format_size_bytes",

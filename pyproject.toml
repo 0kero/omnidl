@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "omnidl"
-version = "2.4.1"
+version = "2.9.0"
 description = "Universal Python video, audio, Spotify & Instagram media downloader with Windows Desktop GUI, CLI, Clipping, Playlists, Queue & History."
 readme = "README.md"
 license = { file = "LICENSE" }

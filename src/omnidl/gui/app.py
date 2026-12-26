@@ -25,9 +25,12 @@ from ..models import (
     VideoQuality,
 )
 from ..queue_manager import QueueItem, QueueManager
+from ..queue_store import QueueStore
 from ..size_estimator import estimate_download_size
 from ..updater import (
+    AppUpdateCheckResult,
     UpdateInstallResult,
+    check_for_app_update,
     get_active_ytdlp_version,
     install_update,
     should_run_weekly_check,
@@ -101,6 +104,7 @@ def launch_gui() -> None:
 
             self._queue_manager = QueueManager(
                 engine,
+                store=QueueStore(),
                 on_change=lambda: self.after(0, self._refresh_queue_ui),
                 on_progress=lambda it, ev: self.after(
                     0, lambda i=it, e=ev: self.queue_tab.update_item_progress(i, e)
@@ -414,7 +418,24 @@ def launch_gui() -> None:
                 fg_color="#334155",
                 hover_color="#475569",
                 command=lambda: open_path(Path(self.output_entry.get()).expanduser(), is_folder=True),
-            ).grid(row=0, column=3)
+            ).grid(row=0, column=3, padx=(0, 8))
+
+            self.by_platform_var = ctk.BooleanVar(value=cfg.organize_by_platform)
+            self.by_platform_chk = ctk.CTkCheckBox(
+                out_row,
+                text="By Platform",
+                variable=self.by_platform_var,
+                width=96,
+            )
+            self.by_platform_chk.grid(row=0, column=4)
+
+            self.delete_cookies_var = ctk.BooleanVar(value=False)
+            self.delete_cookies_chk = ctk.CTkCheckBox(
+                opts,
+                text="Auto-delete cookies.txt after download (recommended for security)",
+                variable=self.delete_cookies_var,
+                text_color="#FCD34D",
+            )
 
             # Action buttons & Progress
             action = ctk.CTkFrame(tab, fg_color="transparent")
@@ -514,12 +535,19 @@ def launch_gui() -> None:
                 )
                 if chosen:
                     self._cookies_file = Path(chosen)
+                    self.delete_cookies_chk.grid(
+                        row=6, column=0, columnspan=3, padx=14, pady=(0, 8), sticky="w"
+                    )
                     self._log(f"[Cookies] Using file: {self._cookies_file}")
                 else:
                     self._cookies_file = None
+                    self.delete_cookies_var.set(False)
+                    self.delete_cookies_chk.grid_forget()
                     self.cookies_menu.set("None")
             else:
                 self._cookies_file = None
+                self.delete_cookies_var.set(False)
+                self.delete_cookies_chk.grid_forget()
 
         def _get_cookie_args(self) -> tuple[str | None, Path | None]:
             choice = self.cookies_menu.get()
@@ -662,6 +690,7 @@ def launch_gui() -> None:
             audio_bitrate = self._current_bitrate_value()
 
             cfg.output_dir = self.output_entry.get().strip() or cfg.output_dir
+            cfg.organize_by_platform = self.by_platform_var.get()
             cfg.default_mode = DownloadMode.AUDIO.value if is_audio else DownloadMode.VIDEO.value
             cfg.default_quality = self.quality_menu.get()
             cfg.default_audio_format = self.audio_fmt_menu.get()
@@ -680,13 +709,20 @@ def launch_gui() -> None:
                 audio_bitrate=audio_bitrate,
                 compat_mp4=self.compat_var.get(),
                 output_dir=Path(self.output_entry.get()).expanduser(),
+                organize_by_platform=self.by_platform_var.get(),
                 allow_playlist=self.playlist_var.get(),
                 playlist_items=playlist_items,
                 playlist_subfolder=self.playlist_panel.save_in_subfolder,
                 subtitles=self.subs_var.get(),
+                subtitle_langs=list(cfg.default_subtitle_langs),
                 clip=clip_obj,
                 cookies_from_browser=cookies_browser,
                 cookies_file=cookies_file,
+                auto_delete_cookies_file=(
+                    self.delete_cookies_var.get() if cookies_file is not None else False
+                ),
+                proxy=cfg.default_proxy,
+                rate_limit=cfg.default_rate_limit,
                 ffmpeg_location=cfg.ffmpeg_location,
             )
 
@@ -707,22 +743,42 @@ def launch_gui() -> None:
 
             def _worker() -> None:
                 res = install_update(on_status=_on_status)
+                app_chk: AppUpdateCheckResult | None = None
+                if manual or cfg.check_app_updates:
+                    app_chk = check_for_app_update(__version__)
+                    cfg.last_app_update_check_ts = time.time()
                 cfg.last_update_check_ts = time.time()
                 with contextlib.suppress(Exception):
                     save_config(cfg)
-                self.after(0, lambda r=res: self._on_update_done(r, manual=manual))
+                self.after(
+                    0,
+                    lambda r=res, a=app_chk: self._on_update_done(r, app_check=a, manual=manual),
+                )
 
             threading.Thread(target=_worker, daemon=True).start()
 
-        def _on_update_done(self, res: UpdateInstallResult, *, manual: bool) -> None:
+        def _on_update_done(
+            self,
+            res: UpdateInstallResult,
+            *,
+            app_check: AppUpdateCheckResult | None = None,
+            manual: bool,
+        ) -> None:
             self._updating_engine = False
             self.update_btn.configure(state="normal", text="Check Updates")
             self.subtitle_label.configure(
                 text=f"Video, Audio, Spotify & IG Photos  •  1,800+ Sites  •  yt-dlp v{get_active_ytdlp_version()}"
             )
+            app_update_note = ""
+            if app_check is not None and not app_check.error and app_check.update_available:
+                app_update_note = (
+                    f"New OmniDL v{app_check.latest_version} available on GitHub: {app_check.release_url}"
+                )
+                self._log(f"[App Update] {app_update_note}")
+
             if res.updated:
                 self._log(f"[Update] {res.message}")
-                self.status_label.configure(text=res.message)
+                self.status_label.configure(text=app_update_note or res.message)
                 self.update_btn.configure(fg_color="#166534", hover_color="#15803D", text="Updated ✓")
                 self.after(
                     4000,
@@ -730,6 +786,9 @@ def launch_gui() -> None:
                         fg_color="#1D4ED8", hover_color="#1E40AF", text="Check Updates"
                     ),
                 )
+            elif app_update_note:
+                self.status_label.configure(text=app_update_note)
+                self.update_btn.configure(fg_color="#B45309", hover_color="#92400E", text="App Update!")
             elif res.success:
                 if manual:
                     self._log(f"[Update] {res.message}")
@@ -890,6 +949,12 @@ def launch_gui() -> None:
 
         def _on_download_done(self, res: DownloadResult) -> None:
             self._set_busy(False)
+            if self._cookies_file is not None and not self._cookies_file.exists():
+                self._cookies_file = None
+                self.delete_cookies_var.set(False)
+                self.delete_cookies_chk.grid_forget()
+                self.cookies_menu.set("None")
+                self._log("[Security] Exported cookies.txt was automatically deleted after download.")
             self._refresh_ffmpeg_badge()
             self.history_tab.refresh()
             if res.success:

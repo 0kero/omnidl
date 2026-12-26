@@ -415,3 +415,94 @@ def test_ensure_whatsapp_compatible_mp4_fixes_vp9_opus_and_attached_pic(tmp_path
     assert v["width"] == 180 and v["height"] == 320
     assert a["codec_name"] == "aac"
     assert all(not (s.get("disposition") or {}).get("attached_pic") for s in streams)
+
+
+def test_engine_organize_by_platform_and_auto_delete_cookies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen_out_dirs: list[Path] = []
+    cookies_file = tmp_path / "temp_cookies.txt"
+    cookies_file.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+
+    class _FakeYDL:
+        def __init__(self, opts: dict[str, Any]) -> None:
+            self.opts = opts
+            outtmpl = opts["outtmpl"]
+            if isinstance(outtmpl, dict):
+                outtmpl = outtmpl["default"]
+            seen_out_dirs.append(Path(outtmpl).parent)
+
+        def __enter__(self) -> _FakeYDL:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+        def extract_info(self, url: str, download: bool = True) -> dict[str, Any]:
+            out_dir = seen_out_dirs[-1]
+            out_dir.mkdir(parents=True, exist_ok=True)
+            out_file = out_dir / "sample.mp4"
+            out_file.write_bytes(b"mp4")
+            return {"title": "Sample Video", "requested_downloads": [{"filepath": str(out_file)}]}
+
+    class _FakeYtDlp:
+        YoutubeDL = _FakeYDL
+
+    engine = DownloadEngine(auto_fetch_ffmpeg=False, record_history=False)
+    monkeypatch.setattr(engine, "_import_ytdlp", lambda: _FakeYtDlp)
+
+    res = engine.download(
+        DownloadRequest(
+            url="https://www.youtube.com/watch?v=SampleVid01",
+            output_dir=tmp_path / "downloads",
+            organize_by_platform=True,
+            cookies_file=cookies_file,
+            auto_delete_cookies_file=True,
+        )
+    )
+    assert res.success is True
+    assert seen_out_dirs[-1] == tmp_path / "downloads" / "YouTube"
+    assert not cookies_file.exists()
+
+
+def test_engine_batch_deletes_cookies_only_after_all_items(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cookies_file = tmp_path / "batch_cookies.txt"
+    cookies_file.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+    cookie_existed_during_download: list[bool] = []
+
+    class _FakeYDL:
+        def __init__(self, opts: dict[str, Any]) -> None:
+            self.opts = opts
+
+        def __enter__(self) -> _FakeYDL:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+        def extract_info(self, url: str, download: bool = True) -> dict[str, Any]:
+            cookie_existed_during_download.append(cookies_file.exists())
+            out_file = tmp_path / f"{url.rsplit('/', 1)[-1]}.mp4"
+            out_file.write_bytes(b"mp4")
+            return {"title": "Sample", "requested_downloads": [{"filepath": str(out_file)}]}
+
+    class _FakeYtDlp:
+        YoutubeDL = _FakeYDL
+
+    engine = DownloadEngine(auto_fetch_ffmpeg=False, record_history=False)
+    monkeypatch.setattr(engine, "_import_ytdlp", lambda: _FakeYtDlp)
+
+    summary = engine.download_batch(
+        ["https://youtu.be/SampleVid01", "https://youtu.be/SampleVid02"],
+        DownloadRequest(
+            url="https://youtu.be/SampleVid01",
+            output_dir=tmp_path,
+            cookies_file=cookies_file,
+            auto_delete_cookies_file=True,
+        ),
+    )
+    assert summary.succeeded == 2
+    assert cookie_existed_during_download == [True, True]
+    assert not cookies_file.exists()

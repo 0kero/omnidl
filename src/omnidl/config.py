@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from platformdirs import user_config_dir
@@ -21,10 +21,14 @@ def get_config_path() -> Path:
 @dataclass
 class UserConfig:
     output_dir: str = ""
+    organize_by_platform: bool = False
     default_mode: str = DownloadMode.VIDEO.value
     default_quality: str = VideoQuality.BEST.value
     default_audio_format: str = AudioFormat.MP3.value
     default_audio_bitrate: str = "192"
+    default_subtitle_langs: list[str] = field(default_factory=lambda: ["en", "en-orig", "ar"])
+    default_rate_limit: str | None = None
+    default_proxy: str | None = None
     compat_mp4: bool = True
     cookies_from_browser: str | None = None
     concurrent_fragments: int = 4
@@ -33,6 +37,8 @@ class UserConfig:
     ffmpeg_location: str | None = None
     auto_update_engine: bool = True
     last_update_check_ts: float = 0.0
+    check_app_updates: bool = True
+    last_app_update_check_ts: float = 0.0
 
     def __post_init__(self) -> None:
         if not self.output_dir:

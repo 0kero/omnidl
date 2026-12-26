@@ -23,6 +23,9 @@ from platformdirs import user_data_dir
 
 WEEK_SECONDS = 7 * 24 * 60 * 60
 PYPI_URL_TEMPLATE = "https://pypi.org/pypi/{package}/json"
+GITHUB_REPO = "0kero/omnidl"
+GITHUB_LATEST_RELEASE_URL = "https://api.github.com/repos/{repo}/releases/latest"
+UPDATER_USER_AGENT = "OmniDL-Updater/2.9.0"
 OVERLAY_PACKAGES = ("yt-dlp", "yt-dlp-ejs")
 
 
@@ -128,6 +131,18 @@ class UpdateInstallResult:
     message: str
 
 
+@dataclass
+class AppUpdateCheckResult:
+    current_version: str
+    latest_version: str
+    update_available: bool
+    release_url: str = ""
+    release_name: str = ""
+    download_url: str = ""
+    published_at: str = ""
+    error: str | None = None
+
+
 def _parse_version_safe(raw: str) -> Version | None:
     try:
         return Version(raw.strip())
@@ -148,7 +163,7 @@ def _fetch_json(url: str, *, timeout: float = 12.0) -> dict[str, Any]:
     req = urllib.request.Request(
         url,
         headers={
-            "User-Agent": "OmniDL-Updater/2.4.1",
+            "User-Agent": UPDATER_USER_AGENT,
             "Accept": "application/json",
         },
     )
@@ -228,7 +243,7 @@ def _download_and_verify_wheel(
     timeout: float = 45.0,
 ) -> None:
     ssl_ctx = ssl.create_default_context(cafile=certifi.where())
-    req = urllib.request.Request(artifact.url, headers={"User-Agent": "OmniDL-Updater/2.0"})
+    req = urllib.request.Request(artifact.url, headers={"User-Agent": UPDATER_USER_AGENT})
     hasher = hashlib.sha256()
     with urllib.request.urlopen(req, timeout=timeout, context=ssl_ctx) as resp, dest_file.open("wb") as fh:
         while True:
@@ -378,3 +393,56 @@ def reset_engine_overlay() -> str:
         shutil.rmtree(overlay, ignore_errors=True)
     _evict_ytdlp_modules()
     return get_active_ytdlp_version()
+
+
+def check_for_app_update(
+    current_version: str,
+    *,
+    repo: str = GITHUB_REPO,
+    timeout: float = 10.0,
+) -> AppUpdateCheckResult:
+    """Query GitHub Releases API to detect newer OmniDL desktop releases."""
+    clean_current = current_version.strip().lstrip("vV")
+    url = GITHUB_LATEST_RELEASE_URL.format(repo=repo)
+    try:
+        payload = _fetch_json(url, timeout=timeout)
+        tag = str(payload.get("tag_name") or "").strip()
+        latest = tag.lstrip("vV")
+        if not latest:
+            return AppUpdateCheckResult(
+                current_version=clean_current,
+                latest_version=clean_current,
+                update_available=False,
+                error="Latest GitHub release had no tag_name.",
+            )
+
+        release_url = str(payload.get("html_url") or f"https://github.com/{repo}/releases")
+        release_name = str(payload.get("name") or f"OmniDL v{latest}")
+        published_at = str(payload.get("published_at") or "")
+
+        download_url = ""
+        for asset in payload.get("assets") or []:
+            if not isinstance(asset, dict):
+                continue
+            name = str(asset.get("name") or "").lower()
+            dl = str(asset.get("browser_download_url") or "")
+            if dl and ("windows" in name or name.endswith((".zip", ".exe"))):
+                download_url = dl
+                break
+
+        return AppUpdateCheckResult(
+            current_version=clean_current,
+            latest_version=latest,
+            update_available=is_newer_version(latest, clean_current),
+            release_url=release_url,
+            release_name=release_name,
+            download_url=download_url,
+            published_at=published_at,
+        )
+    except Exception as exc:
+        return AppUpdateCheckResult(
+            current_version=clean_current,
+            latest_version=clean_current,
+            update_available=False,
+            error=str(exc),
+        )

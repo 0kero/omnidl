@@ -139,6 +139,7 @@ class DownloadRequest:
     audio_bitrate: str = "192"
     compat_mp4: bool = True
     output_dir: Path = field(default_factory=default_downloads_dir)
+    organize_by_platform: bool = False
     filename_template: str | None = None
     allow_playlist: bool = False
     playlist_items: str | None = None
@@ -151,6 +152,7 @@ class DownloadRequest:
     sponsorblock: str | None = None  # None | "mark" | "remove"
     cookies_from_browser: str | None = None
     cookies_file: Path | None = None
+    auto_delete_cookies_file: bool = False
     proxy: str | None = None
     rate_limit: str | None = None
     archive_file: Path | None = None

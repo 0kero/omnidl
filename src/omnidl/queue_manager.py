@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import threading
 import uuid
 from collections.abc import Callable
@@ -9,6 +10,11 @@ from dataclasses import dataclass, replace
 
 from .engine import DownloadEngine
 from .models import DownloadRequest, DownloadResult, ProgressEvent
+from .queue_store import (
+    QueueStore,
+    deserialize_download_request,
+    serialize_download_request,
+)
 from .url_utils import detect_platform, normalize_url
 
 
@@ -40,12 +46,14 @@ class QueueManager:
         self,
         engine: DownloadEngine,
         *,
+        store: QueueStore | None = None,
         on_change: Callable[[], None] | None = None,
         on_progress: Callable[[QueueItem, ProgressEvent], None] | None = None,
         on_item_finished: Callable[[QueueItem, DownloadResult], None] | None = None,
         on_queue_idle: Callable[[], None] | None = None,
     ) -> None:
         self._engine = engine
+        self._store = store
         self._on_change = on_change
         self._on_progress = on_progress
         self._on_item_finished = on_item_finished
@@ -56,6 +64,57 @@ class QueueManager:
         self._worker: threading.Thread | None = None
         self._active_cancel: threading.Event | None = None
         self._stop_requested = False
+
+        if self._store is not None:
+            self._load_persisted()
+
+    def _load_persisted(self) -> None:
+        if self._store is None:
+            return
+        try:
+            rows = self._store.load_rows()
+        except Exception:
+            return
+        restored: list[QueueItem] = []
+        for row in rows:
+            try:
+                req = deserialize_download_request(row["request_json"], row["url"])
+                restored.append(
+                    QueueItem(
+                        item_id=row["item_id"],
+                        url=row["url"],
+                        platform=row["platform"],
+                        request=req,
+                        title=row["title"],
+                        status=row["status"],
+                        progress_percent=row["progress_percent"],
+                        progress_message=row["progress_message"],
+                    )
+                )
+            except Exception:
+                continue
+        with self._lock:
+            self._items = restored
+
+    def _persist(self) -> None:
+        if self._store is None:
+            return
+        with self._lock:
+            rows = [
+                {
+                    "item_id": it.item_id,
+                    "url": it.url,
+                    "platform": it.platform,
+                    "title": it.title,
+                    "status": it.status,
+                    "progress_percent": it.progress_percent,
+                    "progress_message": it.progress_message,
+                    "request_json": serialize_download_request(it.request),
+                }
+                for it in self._items
+            ]
+        with contextlib.suppress(Exception):
+            self._store.save_rows(rows)
 
     def items(self) -> list[QueueItem]:
         with self._lock:
@@ -230,5 +289,6 @@ class QueueManager:
                 self._on_queue_idle()
 
     def _notify_change(self) -> None:
+        self._persist()
         if self._on_change is not None:
             self._on_change()

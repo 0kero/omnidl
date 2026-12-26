@@ -61,7 +61,8 @@ def test_history_record_search_delete_and_clear(tmp_path: Path) -> None:
     assert yt_only[0].id == id1
 
     # Delete single & clear
-    store.delete_entry(id1)
+    assert store.delete_entry(id1) is True
+    assert store.delete_entry(999999) is False
     assert store.count() == 1
     assert store.clear() == 1
     assert store.count() == 0

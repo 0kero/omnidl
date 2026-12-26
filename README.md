@@ -1,4 +1,4 @@
-# OmniDL v2.4 — Universal Video, Audio, Spotify & Instagram Downloader
+# OmniDL v2.9 — Universal Video, Audio, Spotify & Instagram Downloader
 
 [![CI](https://github.com/0kero/omnidl/actions/workflows/ci.yml/badge.svg)](https://github.com/0kero/omnidl/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -9,7 +9,7 @@ OmniDL is a modular, privacy-first Python media downloader with a standalone Win
 
 ---
 
-## Highlights (v2.4)
+## Highlights (v2.9)
 - **1,800+ Sites + Browser TLS Impersonation**: Built on `yt-dlp[default]` + bundled `curl-cffi` (Chrome/Firefox/Safari TLS impersonation for Dailymotion, Cloudflare, TikTok, Kick, etc.) + a Tier-2 HTML5 / OpenGraph / JSON-LD / HLS fallback extractor.
 - **Universal Video & WhatsApp-Ready MP4 Mode**:
   - Caps at `best`, `2160p (4K)`, `1440p`, `1080p`, `720p`, `480p`, or `360p`.
@@ -24,10 +24,10 @@ OmniDL is a modular, privacy-first Python media downloader with a standalone Win
   - **Live Pre-Download File Size Estimator** (updates dynamically for resolution, audio format/bitrate, clip range, and selected playlist items).
   - **Visual Clip Section Panel**: Start/End sliders, `±5s` steppers, quick presets (`First 30s`, `First 1m`, `Last 30s`, `Full`), and automatic container duration normalization.
   - **Visual Playlist Panel**: `All`, `Range (From -> To)`, and `Pick Videos` checklist (with automatic playlist subfolder & numbering, plus `ignoreerrors` so deleted videos never abort the playlist).
-  - **Sequential Multi-Link Queue Tab** (bulk paste, per-item settings, Retry Failed, mutual guard against conflicting single downloads).
-  - **Persistent SQLite History Tab** (search, Open File, Open Folder, Reuse Link).
-  - **Weekly Automatic & 1-Click Manual Engine Updater**: Updates `yt-dlp` & `yt-dlp-ejs` from PyPI with SHA-256 verification right inside frozen `OmniDL.exe` without rebuilding.
-  - **Windows Ergonomics**: Custom supersampled icon, Desktop & Start Menu shortcuts, read-only `Save To` folder picker, full `Ctrl+A/C/V/X/Z` support with Arabic keyboard layouts, and automatic partial-file cleanup on Cancel.
+  - **Persistent Sequential Queue Tab (SQLite)**: Bulk paste, per-item settings, Retry Failed, mutual guard against conflicting single downloads, automatic restore & crash recovery across restarts (strictly excluding `cookies.txt` paths).
+  - **Persistent SQLite History Tab**: Live debounced search, Open File, Open Folder, Reuse Link, 1-click single-record delete (`✕`), and Clear History confirmation dialog.
+  - **Engine & App Update Checker**: Weekly & 1-click updates for `yt-dlp` & `yt-dlp-ejs` from PyPI (with SHA-256 verification right inside frozen `OmniDL.exe`) plus automatic GitHub Releases check for new OmniDL desktop versions.
+  - **Power-User & Security Controls**: Optional **By Platform** subfolder organization (`YouTube/`, `Spotify/`, `Instagram/`, etc.), configurable subtitle languages / proxy / rate limit, optional **Auto-delete `cookies.txt` after download**, safe close confirmation during active downloads, read-only `Save To` folder picker, and full `Ctrl+A/C/V/X/Z` support with Arabic keyboard layouts.
 
 ---
 
@@ -66,7 +66,9 @@ python -m omnidl doctor                                                   # Envi
 ## Architecture (`src/omnidl/`)
 ```text
 src/omnidl/
-├── engine.py              # Core probe, download, retry, fallback & batch orchestrator
+├── engine.py              # Core download orchestrator (retry, fallbacks, platform routing, cookie cleanup)
+├── probe_service.py       # URL probing, metadata normalization & playlist format sampling
+├── spotify_pipeline.py    # Spotify track/album/playlist -> YouTube Music -> Mutagen pipeline
 ├── media_processor.py     # FFmpeg audio conversion, clip normalization & WhatsApp MP4 verifier
 ├── format_selector.py     # yt-dlp format expressions & postprocessor pipeline builder
 ├── ffmpeg_resolver.py     # Deterministic FFmpeg/FFprobe discovery + process PATH exposure
@@ -75,8 +77,9 @@ src/omnidl/
 ├── fallback_extractor.py  # Tier-2 HTML5 / OpenGraph / JSON-LD / direct-stream fallback
 ├── size_estimator.py      # Live pre-download size estimator (single video, audio, clip, playlist)
 ├── queue_manager.py       # Thread-safe sequential FIFO download queue
+├── queue_store.py         # Persistent SQLite queue backing store with crash recovery
 ├── history.py             # Persistent SQLite download history store
-├── updater.py             # Weekly/manual PyPI wheel overlay updater with SHA-256 verification
+├── updater.py             # PyPI yt-dlp overlay updater + GitHub Releases app update checker
 ├── url_utils.py           # URL validation, platform & auto-mode detection, playlist ranges
 ├── errors.py              # Structured error classification with actionable remediation tips
 ├── config.py              # Persistent JSON user configuration
@@ -97,7 +100,7 @@ src/omnidl/
 ## Building the Standalone Windows App & Running Tests
 
 ```powershell
-# Lint & run automated test suite (95 tests)
+# Lint & run automated test suite (112 tests)
 python -m ruff check .
 python -m pytest -q
 

@@ -42,6 +42,7 @@ from .models import (
 )
 from .size_estimator import estimate_download_size, format_size_bytes
 from .updater import (
+    check_for_app_update,
     check_for_updates,
     install_update,
     reset_engine_overlay,
@@ -155,6 +156,12 @@ def _add_common_download_flags(parser: argparse.ArgumentParser, cfg: UserConfig)
         action="store_true",
         help="Overwrite existing files instead of skipping.",
     )
+    out_group.add_argument(
+        "--by-platform",
+        action="store_true",
+        default=cfg.organize_by_platform,
+        help="Organize downloads into platform subfolders (e.g. YouTube/, Spotify/, Instagram/).",
+    )
 
     enh_group = parser.add_argument_group("Subtitles, Clipping & Metadata")
     enh_group.add_argument(
@@ -164,8 +171,8 @@ def _add_common_download_flags(parser: argparse.ArgumentParser, cfg: UserConfig)
     )
     enh_group.add_argument(
         "--sub-langs",
-        default="en",
-        help="Comma-separated subtitle language codes (default: en).",
+        default=",".join(cfg.default_subtitle_langs),
+        help="Comma-separated subtitle language codes (default: en,en-orig,ar).",
     )
     enh_group.add_argument(
         "--clip",
@@ -203,13 +210,18 @@ def _add_common_download_flags(parser: argparse.ArgumentParser, cfg: UserConfig)
         help="Path to a Netscape-format cookies.txt file.",
     )
     net_group.add_argument(
+        "--delete-cookies",
+        action="store_true",
+        help="Automatically delete the --cookies file from disk after download finishes (security).",
+    )
+    net_group.add_argument(
         "--proxy",
-        default=None,
+        default=cfg.default_proxy,
         help="HTTP/HTTPS/SOCKS5 proxy URL (e.g. socks5://127.0.0.1:1080).",
     )
     net_group.add_argument(
         "--rate-limit",
-        default=None,
+        default=cfg.default_rate_limit,
         help="Max download speed (e.g. 5M, 500K).",
     )
     net_group.add_argument(
@@ -312,6 +324,7 @@ def build_parser(cfg: UserConfig | None = None) -> argparse.ArgumentParser:
     hist_parser = subparsers.add_parser("history", help="View or search past downloads.")
     hist_parser.add_argument("--limit", type=int, default=20, help="Max entries to show (default: 20).")
     hist_parser.add_argument("--search", default=None, help="Filter history by title, URL, or platform.")
+    hist_parser.add_argument("--delete", type=int, default=None, metavar="ID", help="Delete a single history record by ID.")
     hist_parser.add_argument("--clear", action="store_true", help="Clear all download history.")
 
     return parser
@@ -345,6 +358,7 @@ def _request_from_args(args: argparse.Namespace, cfg: UserConfig, url: str = "")
         audio_bitrate=str(args.audio_bitrate),
         compat_mp4=not args.raw if args.raw else cfg.compat_mp4,
         output_dir=args.output,
+        organize_by_platform=bool(getattr(args, "by_platform", cfg.organize_by_platform)),
         filename_template=args.template,
         allow_playlist=bool(args.playlist),
         playlist_items=args.playlist_items,
@@ -356,6 +370,7 @@ def _request_from_args(args: argparse.Namespace, cfg: UserConfig, url: str = "")
         sponsorblock=args.sponsorblock,
         cookies_from_browser=args.cookies_from_browser,
         cookies_file=args.cookies,
+        auto_delete_cookies_file=bool(getattr(args, "delete_cookies", False)),
         proxy=args.proxy,
         rate_limit=args.rate_limit,
         archive_file=args.archive,
@@ -651,8 +666,16 @@ def _cmd_config(args: argparse.Namespace) -> int:
         cfg = load_config()
 
     if args.set_pairs:
-        bool_fields = {"compat_mp4", "embed_thumbnail", "embed_metadata", "auto_update_engine"}
+        bool_fields = {
+            "compat_mp4",
+            "embed_thumbnail",
+            "embed_metadata",
+            "auto_update_engine",
+            "organize_by_platform",
+            "check_app_updates",
+        }
         int_fields = {"concurrent_fragments"}
+        list_fields = {"default_subtitle_langs"}
         for pair in args.set_pairs:
             if "=" not in pair:
                 console.print(f"[red]Invalid --set format '{pair}'. Use KEY=VALUE.[/red]")
@@ -668,6 +691,9 @@ def _cmd_config(args: argparse.Namespace) -> int:
                 setattr(cfg, key, val.lower() in ("1", "true", "yes", "on"))
             elif key in int_fields:
                 setattr(cfg, key, int(val))
+            elif key in list_fields:
+                parsed_list = [item.strip() for item in val.split(",") if item.strip()]
+                setattr(cfg, key, parsed_list or ["en"])
             elif val.lower() in ("none", "null", ""):
                 setattr(cfg, key, None)
             else:
@@ -692,25 +718,40 @@ def _cmd_update(args: argparse.Namespace) -> int:
         return 0
 
     if args.check:
-        with console.status("[cyan]Checking PyPI for latest yt-dlp version...[/cyan]"):
+        with console.status("[cyan]Checking PyPI & GitHub for latest updates...[/cyan]"):
             chk = check_for_updates()
+            app_chk = check_for_app_update(__version__)
         if chk.error:
-            console.print(f"[red]Update check failed:[/red] {chk.error}")
+            console.print(f"[red]Engine update check failed:[/red] {chk.error}")
             return 1
         if chk.update_available:
             console.print(
-                f"[bold yellow]Update available:[/bold yellow] v{chk.current_version} -> v{chk.latest_version}\n"
+                f"[bold yellow]Engine update available:[/bold yellow] yt-dlp v{chk.current_version} -> v{chk.latest_version}\n"
                 "Run [cyan]omnidl update[/cyan] to install."
             )
         else:
-            console.print(f"[bold green]Already on the latest version (yt-dlp v{chk.current_version}).[/bold green]")
+            console.print(f"[bold green]yt-dlp engine is up to date (v{chk.current_version}).[/bold green]")
+
+        if not app_chk.error:
+            if app_chk.update_available:
+                console.print(
+                    f"[bold yellow]New OmniDL app release available:[/bold yellow] v{app_chk.current_version} -> v{app_chk.latest_version}\n"
+                    f"Download: {app_chk.release_url}"
+                )
+            else:
+                console.print(f"[green]OmniDL app is up to date (v{app_chk.current_version}).[/green]")
         return 0
 
     with console.status("[cyan]Checking and updating yt-dlp engine...[/cyan]"):
         res = install_update(force=bool(args.force))
+        app_chk = check_for_app_update(__version__)
     if res.success:
         style = "bold green" if res.updated else "green"
         console.print(f"[{style}]{res.message}[/{style}]")
+        if not app_chk.error and app_chk.update_available:
+            console.print(
+                f"[bold yellow]New OmniDL app release available:[/bold yellow] v{app_chk.current_version} -> v{app_chk.latest_version} ({app_chk.release_url})"
+            )
         return 0
     console.print(f"[bold red]{res.message}[/bold red]")
     return 1
@@ -719,6 +760,12 @@ def _cmd_update(args: argparse.Namespace) -> int:
 def _cmd_history(args: argparse.Namespace) -> int:
     console = _get_console()
     store = HistoryStore()
+    if args.delete is not None:
+        if store.delete_entry(int(args.delete)):
+            console.print(f"[green]Deleted history record #{args.delete}.[/green]")
+            return 0
+        console.print(f"[yellow]No history record found with ID #{args.delete}.[/yellow]")
+        return 1
     if args.clear:
         deleted = store.clear()
         console.print(f"[green]Cleared {deleted} history record(s).[/green]")
@@ -730,6 +777,7 @@ def _cmd_history(args: argparse.Namespace) -> int:
         return 0
 
     table = Table(title=f"OmniDL Download History ({len(entries)} shown)")
+    table.add_column("ID", style="dim", justify="right")
     table.add_column("Date", style="dim")
     table.add_column("Status")
     table.add_column("Platform")
@@ -746,6 +794,7 @@ def _cmd_history(args: argparse.Namespace) -> int:
     for item in entries:
         title_short = item.title[:55] + "..." if len(item.title) > 58 else item.title
         table.add_row(
+            str(item.id),
             item.created_at,
             status_styles.get(item.status, item.status),
             item.platform,

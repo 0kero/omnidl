@@ -56,3 +56,24 @@ def test_cli_config_set_and_reset(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert main(["config", "--set", "default_quality=1080p", "--set", "compat_mp4=false"]) == 0
     assert main(["config", "--show"]) == 0
     assert main(["config", "--reset"]) == 0
+
+
+def test_cli_history_delete_single_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from omnidl.history import HistoryStore
+    from omnidl.models import DownloadMode, DownloadRequest, DownloadResult
+
+    monkeypatch.setenv("OMNIDL_DATA_DIR", str(tmp_path))
+    store = HistoryStore()
+    entry_id = store.record(
+        DownloadRequest(url="https://example.com/watch?v=SampleVid01", output_dir=tmp_path),
+        DownloadResult(
+            success=True,
+            url="https://example.com/watch?v=SampleVid01",
+            mode=DownloadMode.VIDEO,
+            title="Sample History Item",
+        ),
+    )
+
+    assert main(["history", "--delete", str(entry_id)]) == 0
+    assert store.count() == 0
+    assert main(["history", "--delete", str(entry_id)]) == 1

@@ -84,6 +84,11 @@ class HistoryTab:
         self._search_debounce_job = None
         self.refresh()
 
+    def _on_delete_entry(self, entry: HistoryEntry) -> None:
+        if self._store.delete_entry(entry.id):
+            self.refresh()
+            self._log(f"[History] Removed record: {entry.title}")
+
     def _on_clear(self) -> None:
         if not self._store.list_entries(limit=1):
             self._log("[History] History is already empty.")
@@ -194,4 +199,15 @@ class HistoryTab:
                 hover_color="#475569",
                 font=ctk.CTkFont(size=11),
                 command=lambda u=entry.url: self._on_reuse_url(u),
+            ).pack(side="left", padx=(0, 4))
+
+            ctk.CTkButton(
+                actions,
+                text="✕",
+                width=28,
+                height=26,
+                fg_color="#7F1D1D",
+                hover_color="#991B1B",
+                font=ctk.CTkFont(size=11, weight="bold"),
+                command=lambda e=entry: self._on_delete_entry(e),
             ).pack(side="left")

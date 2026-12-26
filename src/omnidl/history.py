@@ -179,9 +179,10 @@ class HistoryStore:
             )
         return entries
 
-    def delete_entry(self, entry_id: int) -> None:
+    def delete_entry(self, entry_id: int) -> bool:
         with self._connect() as conn:
-            conn.execute("DELETE FROM downloads WHERE id = ?", (entry_id,))
+            cur = conn.execute("DELETE FROM downloads WHERE id = ?", (entry_id,))
+            return bool(cur.rowcount and cur.rowcount > 0)
 
     def clear(self) -> int:
         with self._connect() as conn:

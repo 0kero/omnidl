@@ -15,6 +15,7 @@ from omnidl.updater import (
     WheelArtifact,
     _safe_extract_wheel,
     activate_engine_overlay,
+    check_for_app_update,
     get_active_ytdlp_version,
     install_update,
     is_newer_version,
@@ -98,3 +99,44 @@ def test_install_update_and_reset_overlay(tmp_path: Path, monkeypatch: pytest.Mo
     reset_engine_overlay()
     assert is_using_overlay() is False
     assert str(tmp_path / "engine_updates") not in sys.path
+
+
+def test_check_for_app_update_detects_newer_github_release(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = {
+        "tag_name": "v3.0.0",
+        "name": "OmniDL v3.0.0",
+        "html_url": "https://github.com/example/omnidl/releases/tag/v3.0.0",
+        "published_at": "2026-12-30T00:00:00Z",
+        "assets": [
+            {
+                "name": "OmniDL-v3.0.0-Windows.zip",
+                "browser_download_url": "https://github.com/example/omnidl/releases/download/v3.0.0/OmniDL-v3.0.0-Windows.zip",
+            }
+        ],
+    }
+    monkeypatch.setattr("omnidl.updater._fetch_json", lambda url, timeout=10.0: payload)
+
+    res = check_for_app_update("2.9.0", repo="example/omnidl")
+    assert res.error is None
+    assert res.update_available is True
+    assert res.latest_version == "3.0.0"
+    assert res.release_url.endswith("/v3.0.0")
+    assert res.download_url.endswith(".zip")
+
+    up_to_date = check_for_app_update("3.0.0", repo="example/omnidl")
+    assert up_to_date.update_available is False
+
+
+def test_check_for_app_update_handles_network_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _boom(_url: str, timeout: float = 10.0) -> dict[str, object]:
+        raise OSError("network unreachable")
+
+    monkeypatch.setattr("omnidl.updater._fetch_json", _boom)
+    res = check_for_app_update("2.9.0", repo="example/omnidl")
+    assert res.update_available is False
+    assert res.error is not None
+    assert "unreachable" in res.error
