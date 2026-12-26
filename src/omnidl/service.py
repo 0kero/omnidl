@@ -106,6 +106,8 @@ def download_result_to_dict(res: DownloadResult) -> dict[str, Any]:
         "elapsed_seconds": round(res.elapsed_seconds, 2),
         "error_category": res.error_category,
         "error_message": res.error_message,
+        "warning_message": res.warning_message,
+        "failed_items": list(res.failed_items),
         "suggestion": res.suggestion,
         "skipped": res.skipped,
     }
@@ -152,7 +154,7 @@ class OmniDLService:
     def __init__(
         self,
         *,
-        app_version: str = "3.1.0",
+        app_version: str = "3.1.1",
         config_path: Path | None = None,
         history_store: HistoryStore | None = None,
         queue_store: QueueStore | None = None,
@@ -259,6 +261,14 @@ class OmniDLService:
             elif key == "cookies_from_browser":
                 raw_browser = str(value).strip().lower() if value is not None else ""
                 value = raw_browser or None
+            elif key == "sponsorblock":
+                raw_sb = str(value).strip().lower() if value is not None else ""
+                if raw_sb in ("", "none", "off"):
+                    value = None
+                elif raw_sb in ("mark", "remove"):
+                    value = raw_sb
+                else:
+                    raise ValueError("SponsorBlock mode must be 'off', 'mark', or 'remove'.")
             setattr(cfg, key, value)
         save_config(cfg, self._config_path)
         self._config = cfg
@@ -377,7 +387,9 @@ class OmniDLService:
             embed_thumbnail=bool(payload.get("embed_thumbnail", cfg.embed_thumbnail)),
             embed_metadata=bool(payload.get("embed_metadata", cfg.embed_metadata)),
             clip=clip_obj,
-            sponsorblock=payload.get("sponsorblock"),
+            sponsorblock=(
+                payload.get("sponsorblock") if "sponsorblock" in payload else cfg.sponsorblock
+            ),
             cookies_from_browser=cookies_browser,
             cookies_file=cookies_path,
             auto_delete_cookies_file=bool(

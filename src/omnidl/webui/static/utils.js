@@ -60,6 +60,10 @@ window.OmniUtils = (() => {
       if (host.includes("spotify.com") && (path.includes("/playlist/") || path.includes("/album/"))) {
         return true;
       }
+      if (host.includes("instagram.com") && path.startsWith("/stories/")) {
+        const parts = path.split("/").filter(Boolean);
+        if (parts.length === 2 || (parts.length >= 3 && parts[1] === "highlights")) return true;
+      }
     } catch {
       return false;
     }

@@ -1,4 +1,4 @@
-/* OmniDL v3.1.0 — Modern Desktop WebUI Controller */
+/* OmniDL v3.1.1 — Modern Desktop WebUI Controller */
 
 (() => {
   "use strict";
@@ -55,8 +55,15 @@
     const el = document.createElement("div");
     el.className = `toast ${kind}`;
     el.textContent = message;
+    el.style.cursor = "pointer";
+    el.title = "Click to dismiss";
+    const durationMs = kind === "warn" || kind === "err" ? 6000 : 3200;
+    const timer = setTimeout(() => el.remove(), durationMs);
+    el.addEventListener("click", () => {
+      clearTimeout(timer);
+      el.remove();
+    });
     container.appendChild(el);
-    setTimeout(() => el.remove(), 3200);
   }
 
   function appendLog(line) {
@@ -146,6 +153,7 @@
     $("bitrateRow").classList.toggle("hidden", state.mode === "video");
     $("compatWrap").classList.toggle("hidden", state.mode !== "video");
     $("subsWrap").classList.toggle("hidden", state.mode !== "video");
+    updatePlaylistAllSummary();
     renderVideoSubtitlesBar();
     refreshSizeEstimate();
   }
@@ -399,17 +407,32 @@
     refreshSizeEstimate();
   }
 
+  function playlistUnit(plural = true) {
+    const isAudio =
+      state.mode === "audio" || Boolean(state.lastInfo && state.lastInfo.platform === "Spotify");
+    if (isAudio) return plural ? "tracks" : "track";
+    return plural ? "videos" : "video";
+  }
+
   function updatePlaylistAllSummary() {
     const el = $("plAllSummaryText");
     const durBadge = $("plAllDurBadge");
     if (!el) return;
+    const isAudio =
+      state.mode === "audio" || Boolean(state.lastInfo && state.lastInfo.platform === "Spotify");
+    const unitPlural = playlistUnit(true);
+    const titleCap = isAudio ? "Tracks" : "Videos";
+    if ($("plPickTabBtn")) $("plPickTabBtn").textContent = `Pick ${titleCap}`;
+    if ($("plJumpPickBtn")) $("plJumpPickBtn").textContent = `Pick ${titleCap}`;
+    if ($("plReloadBtn")) $("plReloadBtn").textContent = `Load ${titleCap}`;
+
     const count = state.playlistEntries.length || (state.lastInfo && state.lastInfo.playlist_count) || 0;
     if (count > 0) {
       const totalSec = state.playlistEntries.reduce(
         (acc, e) => acc + (e.duration_seconds ? Number(e.duration_seconds) : 0),
         0
       );
-      el.textContent = `All ${count} videos selected`;
+      el.textContent = `All ${count} ${unitPlural} selected`;
       if (durBadge) {
         if (totalSec > 0) {
           durBadge.textContent = `${fmtDuration(totalSec)} total`;
@@ -419,7 +442,7 @@
         }
       }
     } else {
-      el.textContent = "All playlist videos selected";
+      el.textContent = `All playlist ${unitPlural} selected`;
       if (durBadge) durBadge.classList.add("hidden");
     }
   }
@@ -466,10 +489,10 @@
     toEl.value = String(t);
 
     const selectedCount = Math.max(1, t - f + 1);
-    const plural = selectedCount === 1 ? "video" : "videos";
+    const unit = playlistUnit(selectedCount !== 1);
     $("plRangeHint").textContent = maxCount > 0
-      ? `${selectedCount} ${plural} selected (of ${maxCount})`
-      : `${selectedCount} ${plural} selected`;
+      ? `${selectedCount} ${unit} selected (of ${maxCount})`
+      : `${selectedCount} ${unit} selected`;
     refreshSizeEstimate();
   }
 
@@ -611,6 +634,7 @@
     const seq = ++state.inspectSeq;
 
     $("emptyPreviewState").classList.add("hidden");
+    $("previewNoticeBanner").classList.add("hidden");
     $("previewCard").classList.remove("hidden");
     $("previewTitle").textContent = "Inspecting link...";
     $("previewMeta").textContent = "Fetching metadata & available formats";
@@ -675,6 +699,7 @@
     }
 
     const heights = (info.video_heights || []).slice(0, 6).map((h) => `${h}p`).join(", ");
+    const isAudioOnlySource = info.platform === "Spotify";
     const plText = info.is_playlist && info.playlist_count ? ` • Playlist (${info.playlist_count} items)` : "";
     const manualCount = (info.manual_subtitles || []).length;
     const subNote = manualCount
@@ -682,11 +707,20 @@
       : info.has_subtitles
         ? " • Auto Captions"
         : "";
-    const warnNote = info.warning_note ? ` • ${info.warning_note}` : "";
-    $("previewMeta").textContent = `Resolutions: ${heights || "Standard"}${plText}${subNote}${warnNote}`;
-    if (info.warning_note && !res.from_cache) {
-      showToast(info.warning_note, "warn");
-      appendLog(`[Notice] ${info.warning_note}`);
+    const baseSpec = isAudioOnlySource
+      ? "Audio • Matched via YouTube Music"
+      : `Resolutions: ${heights || "Standard"}`;
+    $("previewMeta").textContent = `${baseSpec}${plText}${subNote}`;
+    if (info.warning_note) {
+      $("previewNoticePill").textContent = info.platform === "Spotify" ? "100 Limit" : "Notice";
+      $("previewNoticeText").textContent = info.warning_note;
+      $("previewNoticeBanner").classList.remove("hidden");
+      if (!res.from_cache) {
+        appendLog(`[Notice] ${info.warning_note}`);
+      }
+    } else {
+      $("previewNoticeBanner").classList.add("hidden");
+      $("previewNoticeText").textContent = "";
     }
 
     // Auto-switch Video vs Audio based on platform on fresh URL
@@ -728,7 +762,8 @@
       $("previewLoadPlaylistBtn").classList.add("hidden");
       if (Array.isArray(info.playlist_entries) && info.playlist_entries.length) {
         state.playlistEntries = info.playlist_entries;
-        state.selectedPlaylistIndices = new Set(info.playlist_entries.map((e) => e.index));
+        // Start Pick mode with None selected so the user picks only the items they want
+        state.selectedPlaylistIndices = new Set();
         $("plFromInput").max = String(info.playlist_entries.length);
         $("plToInput").max = String(info.playlist_entries.length);
         $("plFromInput").value = "1";
@@ -764,7 +799,7 @@
       state.selectedPlaylistIndices.size === 0
     ) {
       $("sizeValue").textContent = "0 selected";
-      $("sizeDetail").textContent = "Pick at least 1 video";
+      $("sizeDetail").textContent = `Pick at least 1 ${playlistUnit(false)}`;
       return;
     }
     const res = await api().estimate_size(
@@ -923,7 +958,7 @@
       .map((e) => {
         const cls = pillClass[e.status] || "accent";
         const sizeStr = fmtBytes(e.total_size_bytes);
-        const errPart = e.status === "failed" && e.error_message ? ` • ${e.error_message.slice(0, 60)}` : "";
+        const errPart = e.error_message ? ` • ${e.error_message.slice(0, 80)}` : "";
         const hasFile = Boolean(e.first_existing_file);
         return `
           <div class="item-card">
@@ -1004,6 +1039,7 @@
     $("setAudioBitrate").value = String(s.default_audio_bitrate ?? "192");
     $("setEmbedMeta").checked = s.embed_metadata !== false;
     $("setDefaultSubs").checked = Boolean(s.default_subtitles);
+    if ($("setSponsorBlock")) $("setSponsorBlock").value = s.sponsorblock || "";
     $("subsChk").checked = Boolean(s.default_subtitles);
     state.preferredSubLangs =
       Array.isArray(s.default_subtitle_langs) && s.default_subtitle_langs.length
@@ -1128,14 +1164,24 @@
       if (r.success) {
         $("progressFill").style.width = "100%";
         const countNote = r.output_files.length > 1 ? ` (${r.output_files.length} files)` : "";
-        $("progressStatus").textContent = `Done${countNote} in ${r.elapsed_seconds}s: ${r.title || r.url}`;
+        $("progressStatus").textContent = r.warning_message
+          ? r.warning_message
+          : `Done${countNote} in ${r.elapsed_seconds}s: ${r.title || r.url}`;
         $("progressStats").textContent = "";
         state.lastSavedFiles = r.output_files || [];
         if (state.lastSavedFiles.length) {
           $("doneQuickActions").classList.remove("hidden");
           for (const p of state.lastSavedFiles.slice(0, 8)) appendLog(`[Saved] ${p}`);
         }
-        showToast(`Saved ${r.title || "media"}`, "ok");
+        if (r.warning_message) {
+          appendLog(`[Warning] ${r.warning_message}`);
+          for (const missed of (r.failed_items || []).slice(0, 20)) {
+            appendLog(`[Missing Track] ${missed}`);
+          }
+          showToast(r.warning_message, "warn");
+        } else {
+          showToast(`Saved ${r.title || "media"}`, "ok");
+        }
       } else if (r.error_category === "cancelled") {
         $("progressFill").style.width = "0%";
         $("progressStatus").textContent = "Download cancelled (partial files cleaned up).";
@@ -1169,6 +1215,10 @@
     }
     if (name === "queue_item_finished") {
       if (data.history) renderHistory(data.history, data.history_count);
+      if (data.result && data.result.warning_message) {
+        appendLog(`[Warning] ${data.result.warning_message}`);
+        showToast(data.result.warning_message, "warn");
+      }
       return;
     }
     if (name === "weekly_update_result") {
@@ -1220,6 +1270,7 @@
         setPlaylistEnabled(false, false);
         updateClipAvailability();
         $("videoSubsBar").classList.add("hidden");
+        $("previewNoticeBanner").classList.add("hidden");
         $("previewLoadPlaylistBtn").classList.add("hidden");
         $("previewCard").classList.add("hidden");
         $("emptyPreviewState").classList.remove("hidden");
@@ -1247,14 +1298,16 @@
       setClipEnabled(false);
       setPlaylistEnabled(false, false);
       $("videoSubsBar").classList.add("hidden");
+      $("previewNoticeBanner").classList.add("hidden");
       $("previewLoadPlaylistBtn").classList.add("hidden");
       $("previewCard").classList.add("hidden");
       $("emptyPreviewState").classList.remove("hidden");
     });
 
-    // Global Paste Anywhere on Download View (Refinement #6!)
+    // Global Paste Anywhere on Download View (blocked when Confirm Modal is open)
     document.addEventListener("paste", (e) => {
       if (state.activeTab !== "download") return;
+      if ($("modalOverlay") && !$("modalOverlay").classList.contains("hidden")) return;
       const tag = (document.activeElement && document.activeElement.tagName) || "";
       if (tag === "INPUT" || tag === "TEXTAREA") return;
       const text = (e.clipboardData && e.clipboardData.getData("text")) || "";
@@ -1647,6 +1700,7 @@
         default_audio_bitrate: $("setAudioBitrate").value,
         embed_metadata: $("setEmbedMeta").checked,
         default_subtitles: $("setDefaultSubs").checked,
+        sponsorblock: ($("setSponsorBlock") && $("setSponsorBlock").value) || null,
         default_subtitle_langs: [...state.preferredSubLangs],
         concurrent_fragments: Math.max(1, Math.min(16, parseInt($("setFragments").value, 10) || 4)),
         default_rate_limit: $("setRateLimit").value.trim() || null,

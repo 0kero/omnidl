@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OmniDL v3.1.0</title>
+  <title>OmniDL v3.1.1</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -21,7 +21,7 @@
           </div>
           <div class="brand-text">
             <div class="brand-name">OmniDL</div>
-            <div class="brand-ver" id="brandVersion">v3.1.0</div>
+            <div class="brand-ver" id="brandVersion">v3.1.1</div>
           </div>
           <button id="themeToggleBtn" class="icon-btn" title="Toggle Dark / Light Theme" aria-label="Toggle theme">
             <svg id="themeIconSun" class="hidden" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -144,6 +144,14 @@
             <div class="size-box-label">Estimated Size</div>
             <div id="sizeValue" class="size-box-value">—</div>
             <div id="sizeDetail" class="size-box-detail">—</div>
+          </div>
+        </div>
+
+        <!-- Persistent Preview Notice Banner (e.g. Spotify 100-track public embed limit) -->
+        <div id="previewNoticeBanner" class="preview-notice-banner hidden">
+          <div class="preview-notice-left">
+            <span id="previewNoticePill" class="pill warn nowrap-pill">100 Limit</span>
+            <span id="previewNoticeText" class="preview-notice-text"></span>
           </div>
         </div>
 
@@ -285,7 +293,7 @@
               <div class="segmented small-seg">
                 <button class="seg-btn active" data-pl-mode="all">All</button>
                 <button class="seg-btn" data-pl-mode="range">Range</button>
-                <button class="seg-btn" data-pl-mode="pick">Pick Videos</button>
+                <button id="plPickTabBtn" class="seg-btn" data-pl-mode="pick">Pick Videos</button>
               </div>
               <div class="pl-head-right">
                 <label class="check-label small">
@@ -306,7 +314,7 @@
               </div>
               <div class="pl-all-shortcuts">
                 <button type="button" class="btn secondary small-btn" data-pl-jump="range">Choose Range</button>
-                <button type="button" class="btn accent-outline small-btn" data-pl-jump="pick">Pick Videos</button>
+                <button id="plJumpPickBtn" type="button" class="btn accent-outline small-btn" data-pl-jump="pick">Pick Videos</button>
               </div>
             </div>
 
@@ -571,6 +579,17 @@
               </div>
               <input id="setDefaultSubs" type="checkbox" />
             </label>
+            <div class="setting-row">
+              <div>
+                <div class="setting-name">SponsorBlock (YouTube)</div>
+                <div class="setting-desc">Mark or auto-remove sponsor &amp; promo segments</div>
+              </div>
+              <select id="setSponsorBlock" class="compact-select">
+                <option value="">Off</option>
+                <option value="mark">Mark as Chapters</option>
+                <option value="remove">Auto-Remove</option>
+              </select>
+            </div>
           </div>
 
           <div class="card settings-card span-2-settings">

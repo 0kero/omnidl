@@ -810,18 +810,35 @@ kbd {
   border-color: var(--btn-border);
 }
 
-/* Cookie Security Banner */
-.cookie-banner {
+/* Cookie Security Banner & Preview Notice Banner */
+.cookie-banner,
+.preview-notice-banner {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: 9px;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 10px;
   background: var(--warn-soft);
-  border: 1px solid rgba(251, 191, 36, 0.3);
+  border: 1px solid rgba(251, 191, 36, 0.34);
 }
-.cookie-banner-left { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.cookie-banner-left,
+.preview-notice-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+.nowrap-pill {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.preview-notice-text {
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--fg);
+}
 
 /* Smart Per-Video Subtitles Bar & Settings Visual Language Picker */
 .subs-smart-bar {
