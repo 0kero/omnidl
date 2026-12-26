@@ -1,0 +1,46 @@
+name: Bug Report
+description: Report a bug, broken site download, or UI issue in OmniDL
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **Privacy Warning:** NEVER paste or attach your real `cookies.txt` file, browser session IDs, proxy passwords, or private account links.
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Desktop App (Windows WebView2)
+        - Video / Reel Download (yt-dlp)
+        - Audio / Spotify Download
+        - Image / Album / Stories (gallery-dl)
+        - CLI / Interactive Wizard
+        - Installer / Updater
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: OmniDL Version
+      placeholder: "e.g. v3.2.0"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue clearly, including the platform/mode selected and steps to reproduce.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Activity Log / Error Output (Redacted)
+      description: Paste the relevant lines from the Activity Log (remove any personal handles or tokens first).
+      render: text

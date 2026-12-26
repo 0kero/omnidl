@@ -2,6 +2,31 @@
 
 All notable changes to **OmniDL** are documented in this file.
 
+## [3.2.0] — 2026-12-26 (Universal Image & Gallery Engine, 3rd Image Mode & Full Codebase Cleanup)
+### Added
+- **Universal Image & Gallery Engine (`gallery_engine.py`, powered by `gallery-dl` + Direct/OpenGraph Fallback)**:
+  - Integrates **`gallery-dl`** natively (300+ image/gallery/story platforms: Instagram public & private posts/albums/stories/highlights, X/Twitter photos, Reddit galleries, Pinterest, TikTok photo slideshows, Imgur, Pixiv, DeviantArt, Flickr, ArtStation, Tumblr, etc.) with thread-safe isolated configuration, instant cancellation, pre-existing-file cancel protection, clean filenames, and `All / Range / Pick` selection.
+  - Adds a Tier-2 direct image URL (`.jpg`/`.png`/`.webp`/`.gif`/`.avif`) and OpenGraph `og:image` / high-res thumbnail fallback so `Image` mode works on virtually any webpage across the internet.
+  - Adds **`@username` Instagram Stories shorthand** right in the URL bar and CLI (`@example_creator` or `ig:example_creator` expands automatically to Instagram Stories), **`Audio Only`** extraction for video stories, and anonymous **Polaris GraphQL** support (`instagram_public.py`) for public Instagram photo posts & carousels without cookies.
+  - Adds **`ImageFormat`** (`Original`, `JPG`, `PNG`, `WEBP`) with Pillow conversion (automatic alpha flattening for JPG) and persistent `default_image_format` setting.
+- **Hardened WhatsApp MP4 Compatibility (`media_processor.py`)**:
+  - Forces explicit UTF-8 decoding (`encoding="utf-8"`) on `ffprobe` metadata output on Windows so emoji/Unicode titles in Facebook/Instagram Reels never break AV1/VP9/HEVC → H.264 transcoding, enforces AAC-LC + `mp42` + `+faststart` + H.264 Level 4.1 for `<=1080p` Reels/Stories, and automatically merges separated DASH video+audio tracks.
+- **3rd Desktop UI Mode (`Video | Audio Only | Image`) & CLI `-i / --image`**:
+  - Adds `Image` right alongside `Video` and `Audio Only` in the Desktop WebUI with `Original / JPG / PNG / WEBP` format chips, smart auto-switching for image-first sites & photo albums, `Gallery` / `Pick Photos` controls, and `gallery-dl` version display in the sidebar and System diagnostics.
+  - Adds `-i / --image` and `--image-format` flags to the CLI and interactive wizard, plus `default_image_format` in `omnidl config`.
+- **Multi-Engine Self-Updating Overlay (`updater.py`, `doctor.py`, `build_desktop.py`)**:
+  - Extends OmniDL's SHA-256 verified PyPI update overlay to cover **`yt-dlp`**, exact-pinned **`yt-dlp-ejs`**, and **`gallery-dl`** together in one click, and adds `gallery-dl` bundling & diagnostics.
+
+### Refactored & Cleaned Up
+- **Retired 1,100+ lines of hand-rolled Instagram scraping (`instagram_media.py`)** in favor of `gallery_engine.py` backed by `gallery-dl`.
+- **Modularized core & WebUI codebase**:
+  - Extracted `src/omnidl/ytdlp_runner.py` from `engine.py` (cutting `engine.py` in half to a crisp high-level orchestrator).
+  - Extracted `src/omnidl/webui/helpers.py` from `webui/bridge.py`.
+  - Split `src/omnidl/webui/static/app.js` (1,750 lines) into focused zero-build modules: `utils.js`, `state.js`, `playlist_ui.js`, `tabs_ui.js`, and `app.js`.
+  - Purged stale `__pycache__` artifacts and expanded unit test coverage for `gallery_engine`, Image mode, CLI, and Bridge.
+
+---
+
 ## [3.1.1] — 2026-12-26 (Safety, Cookie Isolation, Atomic Installer, SponsorBlock & UX Polish)
 ### Added
 - **SponsorBlock Setting in Desktop UI (`config.py`, `service.py`, `webui/`)**: Exposes OmniDL's built-in YouTube SponsorBlock integration in Settings (`Off` / `Mark as Chapters` / `Auto-Remove`) and honors it across both Desktop UI and CLI.

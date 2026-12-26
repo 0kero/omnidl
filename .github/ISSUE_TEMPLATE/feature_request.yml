@@ -1,0 +1,20 @@
+name: Feature Request
+description: Suggest a new capability, platform improvement, or UX enhancement for OmniDL
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: Explain the use case or workflow you want to improve.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe how you envision this feature working in the Desktop UI or CLI.
+    validations:
+      required: true

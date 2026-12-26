@@ -733,32 +733,6 @@ def test_bridge_open_path_restricts_to_downloads_and_blocks_executables(
     assert opened[-1] == good_video.resolve()
 
 
-def test_instagram_cookies_strictly_scoped_to_instagram_domain(tmp_path: Path) -> None:
-    from omnidl.instagram_media import _load_cookies_dict
-
-    cookies_txt = tmp_path / "cookies.txt"
-    cookies_txt.write_text(
-        "# Netscape HTTP Cookie File\n"
-        ".google.com\tTRUE\t/\tTRUE\t1999999999\tSAPISID\tgoogle_secret\n"
-        ".youtube.com\tTRUE\t/\tTRUE\t1999999999\tSID\tyoutube_secret\n"
-        ".instagram.com\tTRUE\t/\tTRUE\t1999999999\tsessionid\tig_session_val\n",
-        encoding="utf-8",
-    )
-
-    ig_cookies = _load_cookies_dict(
-        cookies_txt, target_url="https://www.instagram.com/p/SamplePost12345/"
-    )
-    assert ig_cookies == {"sessionid": "ig_session_val"}
-    assert "SAPISID" not in ig_cookies
-    assert "SID" not in ig_cookies
-
-    # Third-party CDN image host must NEVER receive Instagram session cookies
-    cdn_cookies = _load_cookies_dict(
-        cookies_txt, target_url="https://scontent.cdninstagram.com/v/sample.jpg"
-    )
-    assert cdn_cookies == {}
-
-
 def test_cli_config_bool_fields_and_sponsorblock_setting(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -859,21 +833,14 @@ def test_windows_installer_atomic_swap_preserves_install_on_lock(
     assert not (tmp_path / "installed_app.staging").exists()
 
 
-def test_clean_filenames_omit_media_id_and_instagram_stories_support(
+def test_clean_filenames_omit_media_id_and_playlist_error_not_skipped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from omnidl.errors import AuthenticationRequiredError
     from omnidl.ffmpeg_resolver import FFmpegInfo
     from omnidl.format_selector import build_ytdlp_options
-    from omnidl.instagram_media import (
-        download_instagram_stories,
-        fetch_instagram_stories,
-        is_instagram_story_url,
-        parse_instagram_story_url,
-    )
     from omnidl.url_utils import has_playlist_context
 
-    # 1. Clean filenames omit [%(id)s]
+    # 1. Clean filenames omit [%(id)s] and keep conditional height tag
     ff = FFmpegInfo(ffmpeg_path=None, ffprobe_path=None, source="none")
     opts = build_ytdlp_options(
         DownloadRequest(url="https://example.com/SampleVid01", output_dir=tmp_path), ff
@@ -881,108 +848,13 @@ def test_clean_filenames_omit_media_id_and_instagram_stories_support(
     assert "[%(id)s]" not in opts["outtmpl"]
     assert "%(height& [{}p]|)s" in opts["outtmpl"]
 
-    # 2. Instagram Story URL detection & playlist context
+    # 2. Story playlist context detection
     user_stories_url = "https://www.instagram.com/stories/sample_creator/"
     single_story_url = "https://www.instagram.com/stories/sample_creator/9876543210/"
-    assert is_instagram_story_url(user_stories_url) is True
-    assert parse_instagram_story_url(single_story_url) == ("sample_creator", "9876543210")
     assert has_playlist_context(user_stories_url) == (True, False)
     assert has_playlist_context(single_story_url) == (False, False)
 
-    # 3. Missing Instagram sessionid cookie gives a clear diagnostic error
-    no_ig_cookies = tmp_path / "other_cookies.txt"
-    no_ig_cookies.write_text(
-        "# Netscape HTTP Cookie File\n"
-        ".example.com\tTRUE\t/\tTRUE\t1999999999\tsid\tabc\n",
-        encoding="utf-8",
-    )
-    with pytest.raises(AuthenticationRequiredError, match="sessionid"):
-        fetch_instagram_stories(user_stories_url, cookies_file=no_ig_cookies)
-
-    # 4. Authenticated Instagram Story fetch + download (video + photo)
-    ig_cookies = tmp_path / "ig_cookies.txt"
-    ig_cookies.write_text(
-        "# Netscape HTTP Cookie File\n"
-        ".instagram.com\tTRUE\t/\tTRUE\t1999999999\tsessionid\tsample_ig_session\n"
-        ".instagram.com\tTRUE\t/\tTRUE\t1999999999\tcsrftoken\tsample_csrf\n",
-        encoding="utf-8",
-    )
-
-    def _fake_ig_api(url: str, **_kw: Any) -> dict[str, Any]:
-        if "web_profile_info" in url:
-            return {"data": {"user": {"id": "424242", "username": "sample_creator"}}}
-        return {
-            "reels": {
-                "424242": {
-                    "items": [
-                        {
-                            "pk": "111",
-                            "video_duration": 12.5,
-                            "video_versions": [
-                                {"url": "https://scontent.cdninstagram.com/v/story1.mp4", "width": 1080, "height": 1920}
-                            ],
-                            "image_versions2": {
-                                "candidates": [
-                                    {"url": "https://scontent.cdninstagram.com/v/thumb1.jpg", "width": 1080, "height": 1920}
-                                ]
-                            },
-                        },
-                        {
-                            "pk": "222",
-                            "image_versions2": {
-                                "candidates": [
-                                    {"url": "https://scontent.cdninstagram.com/v/story2.jpg", "width": 1080, "height": 1920}
-                                ]
-                            },
-                        },
-                    ]
-                }
-            }
-        }
-
-    monkeypatch.setattr("omnidl.instagram_media._http_get", lambda *a, **kw: ("text/html", b""))
-    monkeypatch.setattr("omnidl.instagram_media._http_get_ig_api", _fake_ig_api)
-    col = fetch_instagram_stories(user_stories_url, cookies_file=ig_cookies)
-    assert col is not None
-    assert len(col.items) == 2
-    assert col.items[0].is_video is True
-    assert col.items[1].is_video is False
-
-    seen_cookie_files: list[Any] = []
-
-    def _fake_cdn_get(url: str, **kw: Any) -> tuple[str, bytes]:
-        seen_cookie_files.append(kw.get("cookies_file"))
-        return ("video/mp4", b"mp4-bytes") if url.endswith(".mp4") else ("image/jpeg", b"jpg-bytes")
-
-    monkeypatch.setattr("omnidl.instagram_media._http_get", _fake_cdn_get)
-    saved = download_instagram_stories(col, tmp_path / "stories_out")
-    assert len(saved) == 2
-    assert saved[0].suffix == ".mp4"
-    assert saved[1].suffix == ".jpg"
-    assert all("[" not in p.name for p in saved)
-    assert seen_cookie_files == [None, None]
-
-    # 5. Profile HTML fallback extracts target account ID (never logged-in viewer's user_id)
-    from omnidl.instagram_media import (
-        _extract_story_items_from_sjs_html,
-        _extract_user_id_from_profile_html,
-    )
-
-    assert _extract_user_id_from_profile_html('<html>"profilePage_99887766"</html>') == "99887766"
-    assert _extract_user_id_from_profile_html('<html>{"profile_id":"55443322"}</html>') == "55443322"
-    assert _extract_user_id_from_profile_html('<html>{"user_id":"11111111"}</html>') is None
-
-    sjs_html = (
-        '<html><script type="application/json" data-sjs>'
-        '{"xdt_api__v1__feed__reels_media":{"reels_media":[{"items":[{"pk":"777","image_versions2":'
-        '{"candidates":[{"url":"https://scontent.cdninstagram.com/s777.jpg","width":1080,"height":1920}]}}]}]}}'
-        "</script></html>"
-    )
-    sjs_items = _extract_story_items_from_sjs_html(sjs_html)
-    assert len(sjs_items) == 1
-    assert sjs_items[0]["pk"] == "777"
-
-    # 6. Playlist error returning info=None with logger.errors MUST NOT falsely report skipped=True
+    # 3. Playlist error returning info=None with logger.errors MUST NOT falsely report skipped=True
     class _PlaylistErrorNoneYDL:
         def __init__(self, opts: dict[str, Any]) -> None:
             self.opts = opts
@@ -1006,7 +878,7 @@ def test_clean_filenames_omit_media_id_and_instagram_stories_support(
     monkeypatch.setattr(eng, "_import_ytdlp", lambda: _FakeErrYtDlp)
     res_err = eng.download(
         DownloadRequest(
-            url="https://www.instagram.com/stories/sample_creator/",
+            url=user_stories_url,
             output_dir=tmp_path,
             allow_playlist=True,
             allow_fallback_extractor=False,
@@ -1016,72 +888,3 @@ def test_clean_filenames_omit_media_id_and_instagram_stories_support(
     assert res_err.success is False
     assert res_err.skipped is False
     assert res_err.error_category == "auth_required"
-
-    # 7. Instagram Polaris GraphQL carousel selects highest-res uncropped slides & descriptive title
-    from omnidl.instagram_media import extract_images_from_instagram_json, shortcode_to_media_id
-
-    assert shortcode_to_media_id("B") == "1"
-    # Private Instagram posts append a 28-character suffix to the real shortcode
-    private_39_char_code = "B" + ("A" * 28)
-    assert shortcode_to_media_id(private_39_char_code) == "1"
-    polaris_carousel = {
-        "user": {"username": "sample_news"},
-        "caption": {"text": "Sample headline caption\nSecond line #tag"},
-        "carousel_media": [
-            {
-                "media_type": 1,
-                "image_versions2": {
-                    "candidates": [
-                        {"url": "https://scontent.cdninstagram.com/small1.jpg", "width": 320, "height": 320},
-                        {"url": "https://scontent.cdninstagram.com/full1.jpg", "width": 1080, "height": 1350},
-                    ]
-                },
-            },
-            {
-                "media_type": 1,
-                "image_versions2": {
-                    "candidates": [
-                        {"url": "https://scontent.cdninstagram.com/full2.jpg", "width": 1080, "height": 1350},
-                    ]
-                },
-            },
-        ],
-    }
-    ig_title, ig_imgs = extract_images_from_instagram_json(polaris_carousel)
-    assert ig_title == "sample_news - Sample headline caption"
-    assert ig_imgs == [
-        "https://scontent.cdninstagram.com/full1.jpg",
-        "https://scontent.cdninstagram.com/full2.jpg",
-    ]
-
-    # Regression: Polaris GraphQL candidates often omit width/height (index 0 = full HD, last = tiny thumb)
-    polaris_no_dims = {
-        "user": {"username": "sample_gallery"},
-        "caption": {"text": "Uncropped album test"},
-        "carousel_media": [
-            {
-                "media_type": 1,
-                "image_versions2": {
-                    "candidates": [
-                        {"url": "https://scontent.cdninstagram.com/v/hd_uncropped_1.jpg?stp=dst-jpg_e35_tt6"},
-                        {"url": "https://scontent.cdninstagram.com/v/cropped_small_1.jpg?stp=dst-jpg_s150x150"},
-                    ]
-                },
-            },
-            {
-                "media_type": 1,
-                "image_versions2": {
-                    "candidates": [
-                        {"url": "https://scontent.cdninstagram.com/v/hd_uncropped_2.jpg?stp=dst-jpg_e35_tt6"},
-                        {"url": "https://scontent.cdninstagram.com/v/cropped_small_2.jpg?stp=dst-jpg_s150x150"},
-                    ]
-                },
-            },
-        ],
-    }
-    t2, imgs2 = extract_images_from_instagram_json(polaris_no_dims)
-    assert t2 == "sample_gallery - Uncropped album test"
-    assert imgs2 == [
-        "https://scontent.cdninstagram.com/v/hd_uncropped_1.jpg?stp=dst-jpg_e35_tt6",
-        "https://scontent.cdninstagram.com/v/hd_uncropped_2.jpg?stp=dst-jpg_e35_tt6",
-    ]

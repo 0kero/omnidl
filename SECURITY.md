@@ -6,19 +6,19 @@ OmniDL is designed to run **100% locally** on your machine:
 - **Direct Connections Only:** Network requests go exclusively to the media platform you request (plus PyPI and GitHub Releases when checking for updates).
 - **Strict Cookie Hygiene:**
   - Exported `cookies.txt` file paths are **never** saved in `config.json` or `queue.db`.
-  - Instagram photo extraction strictly scopes cookies to `instagram.com` and never forwards session cookies to third-party CDN hosts or unrelated domains.
+  - Gallery & image extraction (`gallery-dl`) uses domain-scoped `MozillaCookieJar` matching and never forwards session cookies to unrelated domains.
   - WebUI `open_path` is strictly restricted to the configured download directory or files recorded in `HistoryStore`, and refuses to execute `.exe`/script file types.
   - Use the optional **Auto-delete `cookies.txt` after download** (`--delete-cookies`) setting to permanently delete exported cookie files **only after successful downloads**.
   - Rotating diagnostic logs (`%LOCALAPPDATA%\omnidl\logs\omnidl.log`) run through a privacy filter that redacts tokens, session IDs, and cookie file paths.
-- **Verified Engine Updates:** Self-updates for `yt-dlp` / `yt-dlp-ejs` verify SHA-256 checksums against PyPI metadata and block zip-slip archive paths before extraction.
+- **Verified Engine Updates:** Self-updates for `yt-dlp`, `yt-dlp-ejs`, and `gallery-dl` verify SHA-256 checksums against PyPI metadata and block zip-slip archive paths before extraction.
 - **No DRM Bypass:** OmniDL never decrypts or circumvents DRM-protected streams.
 
 ## Verifying Windows Release Downloads
 Every automated GitHub Release includes a `SHA256SUMS.txt` file. On Windows PowerShell, verify your download with:
 
 ```powershell
-Get-FileHash .\OmniDL-v3.1.1-Setup.exe -Algorithm SHA256
-Get-FileHash .\OmniDL-v3.1.1-Windows.zip -Algorithm SHA256
+Get-FileHash .\OmniDL-v3.2.0-Setup.exe -Algorithm SHA256
+Get-FileHash .\OmniDL-v3.2.0-Windows.zip -Algorithm SHA256
 ```
 
 ## Reporting a Vulnerability
