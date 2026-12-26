@@ -195,7 +195,9 @@ def classify_error(exc: Exception | str) -> OmniDLError:
             "not a bot",
             "authentication",
             "http error 401",
+            "401 unauthorized",
             "http error 403",
+            "403 forbidden",
             "private video",
             "you must be logged in",
         )

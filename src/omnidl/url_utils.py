@@ -11,7 +11,29 @@ from .models import DownloadMode
 
 AUDIO_ONLY_EXTENSIONS = frozenset({".mp3", ".m4a", ".wav", ".flac", ".ogg", ".opus", ".aac"})
 VIDEO_EXTENSIONS = frozenset({".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi", ".flv", ".ts", ".m3u8", ".mpd"})
+IMAGE_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif", ".tif", ".tiff"})
 DIRECT_MEDIA_EXTENSIONS = AUDIO_ONLY_EXTENSIONS | VIDEO_EXTENSIONS
+
+IMAGE_FIRST_DOMAINS = (
+    "pinterest.com",
+    "pin.it",
+    "imgur.com",
+    "i.imgur.com",
+    "deviantart.com",
+    "pixiv.net",
+    "flickr.com",
+    "artstation.com",
+    "behance.net",
+    "unsplash.com",
+    "pexels.com",
+    "wallhaven.cc",
+    "500px.com",
+    "danbooru.donmai.us",
+    "gelbooru.com",
+    "zerochan.net",
+    "i.redd.it",
+    "pbs.twimg.com",
+)
 
 AUDIO_FIRST_DOMAINS = (
     "music.youtube.com",
@@ -47,6 +69,15 @@ PLATFORM_PATTERNS: list[tuple[str, tuple[str, ...]]] = [
     ("Bilibili", ("bilibili.com", "b23.tv")),
     ("LinkedIn", ("linkedin.com",)),
     ("Pinterest", ("pinterest.com", "pin.it")),
+    ("Imgur", ("imgur.com", "i.imgur.com")),
+    ("DeviantArt", ("deviantart.com",)),
+    ("Pixiv", ("pixiv.net",)),
+    ("Flickr", ("flickr.com",)),
+    ("ArtStation", ("artstation.com",)),
+    ("Behance", ("behance.net",)),
+    ("Unsplash", ("unsplash.com",)),
+    ("Pexels", ("pexels.com",)),
+    ("Tumblr", ("tumblr.com",)),
     ("Rumble", ("rumble.com",)),
     ("Kick", ("kick.com",)),
     ("Threads", ("threads.net", "threads.com")),
@@ -62,6 +93,10 @@ PLATFORM_PATTERNS: list[tuple[str, tuple[str, ...]]] = [
 ]
 
 _WINDOWS_FORBIDDEN_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_IG_USERNAME_SHORTHAND_RE = re.compile(
+    r"^(?:@|(?:ig|story|stories):@?)([A-Za-z0-9](?:[A-Za-z0-9._]{0,28}[A-Za-z0-9])?)$",
+    re.IGNORECASE,
+)
 _WINDOWS_RESERVED_NAMES = frozenset(
     {
         "CON",
@@ -75,10 +110,16 @@ _WINDOWS_RESERVED_NAMES = frozenset(
 
 
 def normalize_url(raw: str) -> str:
-    """Clean and validate an input URL, allowing only http(s) schemes."""
+    """Clean and validate an input URL, expanding @username shorthand to Instagram Stories."""
     cleaned = raw.strip().strip('"').strip("'").strip()
     if not cleaned:
-        raise InvalidURLError("URL cannot be empty.", suggestion="Paste a full video URL (e.g. https://...).")
+        raise InvalidURLError("URL cannot be empty.", suggestion="Paste a full URL or type @username for Instagram Stories.")
+
+    # Shorthand: '@username' or 'ig:username' / 'story:username' -> Instagram Stories URL
+    shorthand_match = _IG_USERNAME_SHORTHAND_RE.fullmatch(cleaned)
+    if shorthand_match:
+        username = shorthand_match.group(1)
+        return f"https://www.instagram.com/stories/{username}/"
 
     if "://" not in cleaned:
         # Allow schemeless domains like youtube.com/watch?v=... or www.tiktok.com/...
@@ -120,6 +161,8 @@ def detect_platform(url: str) -> str:
             if host == domain or host.endswith(f".{domain}"):
                 return platform
 
+    if is_direct_image_url(url):
+        return "Direct Image"
     if is_direct_media_url(url):
         return "Direct Media"
 
@@ -132,8 +175,25 @@ def is_direct_media_url(url: str) -> bool:
     return any(path.endswith(ext) for ext in DIRECT_MEDIA_EXTENSIONS)
 
 
+def is_direct_image_url(url: str) -> bool:
+    """Check if the URL path directly ends with a known still image extension."""
+    path = urlparse(url).path.lower()
+    return any(path.endswith(ext) for ext in IMAGE_EXTENSIONS)
+
+
+def is_image_first_url(url: str) -> bool:
+    """Return True for image-centric platforms and direct image URLs."""
+    parsed = urlparse(url if "://" in url else f"https://{url.strip()}")
+    host = (parsed.hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    if any(host == d or host.endswith(f".{d}") for d in IMAGE_FIRST_DOMAINS):
+        return True
+    return is_direct_image_url(url)
+
+
 def suggest_download_mode(url: str) -> DownloadMode:
-    """Return DownloadMode.AUDIO for audio-first platforms/links, else DownloadMode.VIDEO."""
+    """Return AUDIO for audio-first sites, IMAGE for image-first links, else VIDEO."""
     parsed = urlparse(url if "://" in url else f"https://{url.strip()}")
     host = (parsed.hostname or "").lower()
     if host.startswith("www."):
@@ -146,6 +206,9 @@ def suggest_download_mode(url: str) -> DownloadMode:
     path = parsed.path.lower()
     if any(path.endswith(ext) for ext in AUDIO_ONLY_EXTENSIONS):
         return DownloadMode.AUDIO
+
+    if is_image_first_url(url):
+        return DownloadMode.IMAGE
 
     return DownloadMode.VIDEO
 

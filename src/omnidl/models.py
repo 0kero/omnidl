@@ -85,6 +85,31 @@ class AudioFormat(str, Enum):
         raise ValueError(f"Unsupported audio format '{value}'. Choose from: {valid}")
 
 
+class ImageFormat(str, Enum):
+    ORIGINAL = "original"
+    JPG = "jpg"
+    PNG = "png"
+    WEBP = "webp"
+
+    @classmethod
+    def parse(cls, value: str) -> ImageFormat:
+        cleaned = value.strip().lower().lstrip(".")
+        aliases = {
+            "original": cls.ORIGINAL,
+            "orig": cls.ORIGINAL,
+            "raw": cls.ORIGINAL,
+            "best": cls.ORIGINAL,
+            "jpg": cls.JPG,
+            "jpeg": cls.JPG,
+            "png": cls.PNG,
+            "webp": cls.WEBP,
+        }
+        if cleaned not in aliases:
+            valid = ", ".join(f.value for f in cls)
+            raise ValueError(f"Unsupported image format '{value}'. Choose from: {valid}")
+        return aliases[cleaned]
+
+
 def parse_timestamp_to_seconds(token: str) -> float:
     token = token.strip()
     if not token:
@@ -137,6 +162,7 @@ class DownloadRequest:
     quality: VideoQuality = VideoQuality.BEST
     audio_format: AudioFormat = AudioFormat.MP3
     audio_bitrate: str = "192"
+    image_format: ImageFormat = ImageFormat.ORIGINAL
     compat_mp4: bool = True
     output_dir: Path = field(default_factory=default_downloads_dir)
     organize_by_platform: bool = False
@@ -217,6 +243,7 @@ class MediaInfo:
     manual_subtitles: list[str] = field(default_factory=list)
     auto_subtitles: list[str] = field(default_factory=list)
     warning_note: str | None = None
+    media_kind: str = "video"  # video | audio | image
     is_live: bool = False
     extractor: str = "unknown"
 

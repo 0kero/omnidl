@@ -9,6 +9,7 @@ from .models import (
     ClipRange,
     DownloadMode,
     FormatOption,
+    ImageFormat,
     MediaInfo,
     VideoQuality,
 )
@@ -105,12 +106,36 @@ def estimate_download_size(
     compat_mp4: bool = True,
     audio_format: AudioFormat = AudioFormat.MP3,
     audio_bitrate: str = "192",
+    image_format: ImageFormat = ImageFormat.ORIGINAL,
     clip: ClipRange | None = None,
     playlist_items: str | None = None,
 ) -> SizeEstimate:
     """Estimate output file size before downloading for the chosen mode and settings."""
     if info.is_live:
         return SizeEstimate(None, False, "Live stream", "Size depends on recording duration")
+    if mode == DownloadMode.IMAGE:
+        fmt_label = (
+            "Original quality"
+            if image_format == ImageFormat.ORIGINAL
+            else f"Convert to {image_format.value.upper()}"
+        )
+        total_count = info.playlist_count or len(info.playlist_entries) or 1
+        if info.is_playlist and total_count > 1:
+            selected_count = total_count
+            if playlist_items and playlist_items.strip():
+                try:
+                    parsed = parse_playlist_items(playlist_items, max_items=total_count)
+                    selected_count = len(parsed)
+                except ValueError:
+                    pass
+            noun = "photo" if selected_count == 1 else "photos"
+            lbl = (
+                f"{selected_count} of {total_count} photos"
+                if selected_count != total_count
+                else f"{selected_count} {noun}"
+            )
+            return SizeEstimate(None, False, lbl, f"Gallery • {fmt_label}")
+        return SizeEstimate(None, False, "1 photo", fmt_label)
     if info.is_playlist:
         return _estimate_playlist_size(
             info,

@@ -12,7 +12,7 @@ from pathlib import Path
 
 from platformdirs import user_config_dir
 
-from .models import AudioFormat, DownloadMode, VideoQuality, default_downloads_dir
+from .models import AudioFormat, DownloadMode, ImageFormat, VideoQuality, default_downloads_dir
 
 _CONFIG_LOCK = threading.Lock()
 
@@ -34,6 +34,7 @@ class UserConfig:
     short_video_best_quality: bool = True
     default_audio_format: str = AudioFormat.MP3.value
     default_audio_bitrate: str = "192"
+    default_image_format: str = ImageFormat.ORIGINAL.value
     default_subtitles: bool = False
     default_subtitle_langs: list[str] = field(default_factory=lambda: ["en", "ar"])
     sponsorblock: str | None = None

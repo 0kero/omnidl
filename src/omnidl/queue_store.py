@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from .models import AudioFormat, ClipRange, DownloadMode, DownloadRequest, VideoQuality
+from .models import AudioFormat, ClipRange, DownloadMode, DownloadRequest, ImageFormat, VideoQuality
 from .updater import get_data_dir
 
 
@@ -37,6 +37,7 @@ def serialize_download_request(req: DownloadRequest) -> str:
         "quality": req.quality.value,
         "audio_format": req.audio_format.value,
         "audio_bitrate": req.audio_bitrate,
+        "image_format": req.image_format.value,
         "compat_mp4": req.compat_mp4,
         "output_dir": str(req.output_dir),
         "organize_by_platform": req.organize_by_platform,
@@ -99,6 +100,11 @@ def deserialize_download_request(raw: str, fallback_url: str) -> DownloadRequest
     except ValueError:
         audio_format = AudioFormat.MP3
 
+    try:
+        image_format = ImageFormat(data.get("image_format", ImageFormat.ORIGINAL.value))
+    except ValueError:
+        image_format = ImageFormat.ORIGINAL
+
     sub_langs = data.get("subtitle_langs")
     if not isinstance(sub_langs, list) or not all(isinstance(x, str) for x in sub_langs):
         sub_langs = ["en", "ar"]
@@ -112,6 +118,7 @@ def deserialize_download_request(raw: str, fallback_url: str) -> DownloadRequest
         quality=quality,
         audio_format=audio_format,
         audio_bitrate=str(data.get("audio_bitrate") or "192"),
+        image_format=image_format,
         compat_mp4=bool(data.get("compat_mp4", True)),
         output_dir=Path(out_raw) if out_raw else DownloadRequest(url=fallback_url).output_dir,
         organize_by_platform=bool(data.get("organize_by_platform", False)),

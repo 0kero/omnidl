@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 import threading
 import time
@@ -11,6 +12,8 @@ from pathlib import Path
 
 from .errors import DownloadCancelledError
 from .models import AudioFormat
+
+_LOGGER = logging.getLogger("omnidl.media_processor")
 
 
 def run_cancellable_ffmpeg(
@@ -125,6 +128,60 @@ def normalize_clipped_container(
     return False
 
 
+def merge_video_and_audio(
+    video_path: Path,
+    audio_path: Path,
+    ffmpeg_path: Path,
+    *,
+    cancel_event: threading.Event | None = None,
+) -> Path:
+    """Merge a separate DASH video file and audio file into a single MP4 cleanly."""
+    if not (video_path.is_file() and audio_path.is_file() and ffmpeg_path.is_file()):
+        return video_path
+    dest = video_path.with_suffix(".mp4")
+    tmp_out = dest.with_name(f"{dest.stem}.omnidl_merged.mp4")
+    cmd = [
+        str(ffmpeg_path),
+        "-y",
+        "-i",
+        str(video_path),
+        "-i",
+        str(audio_path),
+        "-map",
+        "0:v:0",
+        "-map",
+        "1:a:0",
+        "-c:v",
+        "copy",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "192k",
+        "-ac",
+        "2",
+        "-movflags",
+        "+faststart",
+        "-brand",
+        "mp42",
+        str(tmp_out),
+    ]
+    try:
+        rc = run_cancellable_ffmpeg(cmd, cancel_event=cancel_event)
+        if rc == 0 and tmp_out.is_file() and tmp_out.stat().st_size > 0:
+            if dest != video_path and video_path.exists():
+                video_path.unlink(missing_ok=True)
+            _atomic_replace(tmp_out, dest)
+            audio_path.unlink(missing_ok=True)
+            return dest
+    except DownloadCancelledError:
+        raise
+    except Exception:
+        pass
+    finally:
+        tmp_out.unlink(missing_ok=True)
+    return video_path
+
+
 def ensure_whatsapp_compatible_mp4(
     file_path: Path,
     ffmpeg_path: Path,
@@ -133,11 +190,11 @@ def ensure_whatsapp_compatible_mp4(
     cancel_event: threading.Event | None = None,
     on_status: Callable[[str], None] | None = None,
 ) -> Path:
-    """Guarantee MP4 compatibility (H.264 yuv420p + AAC + faststart, no attached_pic/broken SAR).
+    """Guarantee MP4 compatibility (H.264 yuv420p + AAC + faststart, no attached_pic/broken SAR/fMP4).
 
-    Fast-paths in ~30ms with zero re-encoding when the video is already H.264 yuv420p + AAC.
-    Automatically transcodes VP9/AV1/HEVC/10-bit/Opus Reels (e.g. Instagram/Facebook) so they
-    play with exact original aspect ratio and send cleanly on WhatsApp, iOS, and Windows.
+    Fast-paths in ~30ms with zero re-encoding when the video is already standard H.264 yuv420p + AAC.
+    Remuxes fragmented DASH MP4s (~50ms stream copy) and transcodes VP9/AV1/HEVC/10-bit/Opus Reels
+    & Stories so they play with exact original aspect ratio and send cleanly on WhatsApp, iOS, and Windows.
     """
     if not file_path.is_file() or ffprobe_path is None or not ffprobe_path.is_file():
         return file_path
@@ -152,18 +209,23 @@ def ensure_whatsapp_compatible_mp4(
                 "-v",
                 "error",
                 "-show_streams",
+                "-show_format",
                 "-of",
                 "json",
                 str(file_path),
             ],
             stdin=subprocess.DEVNULL,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             check=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        streams = json.loads(probe.stdout).get("streams") or []
-    except Exception:
+        parsed = json.loads(probe.stdout)
+        streams = parsed.get("streams") or []
+        fmt_info = parsed.get("format") or {}
+    except Exception as exc:
+        _LOGGER.warning("ffprobe failed on %s: %s", file_path.name, exc)
         return file_path
 
     video_streams = [
@@ -183,14 +245,52 @@ def ensure_whatsapp_compatible_mp4(
     v0 = video_streams[0]
     v_codec = str(v0.get("codec_name") or "").lower()
     pix_fmt = str(v0.get("pix_fmt") or "").lower()
+    v_tag = str(v0.get("codec_tag_string") or "").lower()
+    v_profile = str(v0.get("profile") or "").lower()
+    v_level = int(v0.get("level") or 0) if str(v0.get("level") or "").isdigit() else 0
+    v_w = int(v0.get("width") or 0)
+    v_h = int(v0.get("height") or 0)
+    is_hd_or_less = max(v_w, v_h) <= 1920
     sar = str(v0.get("sample_aspect_ratio") or "1:1")
     has_weird_sar = sar not in ("", "0:1", "1:1", "N/A")
+    has_odd_dims = (v_w > 0 and v_w % 2 != 0) or (v_h > 0 and v_h % 2 != 0)
+
+    fmt_tags = fmt_info.get("tags") or {}
+    major_brand = str(fmt_tags.get("major_brand") or "").strip().lower()
+    is_fragmented_dash = major_brand in ("dash", "iso5", "iso6", "msdh", "msix")
+
+    color_transfer = str(v0.get("color_transfer") or "").lower()
+    is_hdr = color_transfer in ("arib-std-b67", "smpte2084")
 
     a_codec = str(audio_streams[0].get("codec_name") or "").lower() if audio_streams else "aac"
+    a_profile = str(audio_streams[0].get("profile") or "").lower() if audio_streams else ""
+    a_channels = int(audio_streams[0].get("channels") or 2) if audio_streams else 2
+    standard_h264_profile = not v_profile or v_profile in (
+        "baseline",
+        "constrained baseline",
+        "main",
+        "high",
+    )
+    level_ok = (not is_hd_or_less) or v_level <= 42
 
-    video_ok = v_codec == "h264" and pix_fmt == "yuv420p" and not has_weird_sar
-    audio_ok = (not audio_streams) or a_codec == "aac"
-    container_ok = ext == ".mp4" and not attached_pics
+    video_ok = (
+        v_codec == "h264"
+        and pix_fmt == "yuv420p"
+        and standard_h264_profile
+        and level_ok
+        and not has_weird_sar
+        and not has_odd_dims
+        and not is_hdr
+    )
+    audio_ok = (not audio_streams) or (
+        a_codec == "aac" and a_channels <= 2 and (not a_profile or a_profile == "lc")
+    )
+    container_ok = (
+        ext == ".mp4"
+        and not attached_pics
+        and not is_fragmented_dash
+        and (not v_tag or v_tag in ("avc1", "[0][0][0][0]"))
+    )
 
     if video_ok and audio_ok and container_ok:
         return file_path
@@ -216,7 +316,7 @@ def ensure_whatsapp_compatible_mp4(
     ]
 
     if video_ok:
-        cmd.extend(["-c:v", "copy"])
+        cmd.extend(["-c:v", "copy", "-tag:v", "avc1"])
     else:
         vf = (
             "scale=trunc(iw*sar/2)*2:trunc(ih/2)*2,setsar=1"
@@ -233,6 +333,12 @@ def ensure_whatsapp_compatible_mp4(
                 "yuv420p",
                 "-profile:v",
                 "high",
+            ]
+        )
+        if is_hd_or_less:
+            cmd.extend(["-level:v", "4.1"])
+        cmd.extend(
+            [
                 "-crf",
                 "20",
                 "-preset",
@@ -249,7 +355,7 @@ def ensure_whatsapp_compatible_mp4(
     has_subs = any(s.get("codec_type") == "subtitle" for s in streams)
     if has_subs:
         cmd.extend(["-c:s", "mov_text"])
-    cmd.extend(["-movflags", "+faststart", str(tmp_out)])
+    cmd.extend(["-movflags", "+faststart", "-brand", "mp42", str(tmp_out)])
 
     try:
         rc = run_cancellable_ffmpeg(cmd, cancel_event=cancel_event)
@@ -260,8 +366,8 @@ def ensure_whatsapp_compatible_mp4(
             return dest_mp4
     except DownloadCancelledError:
         raise
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOGGER.warning("WhatsApp MP4 optimization failed for %s: %s", file_path.name, exc)
     finally:
         tmp_out.unlink(missing_ok=True)
     return file_path

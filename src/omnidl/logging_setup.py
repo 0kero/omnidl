@@ -11,21 +11,41 @@ from pathlib import Path
 from .updater import get_data_dir
 
 _CONFIGURED = False
-_REDACT_PATTERNS = (
-    re.compile(r"(sessionid|sapisid|psid|sid|csrftoken|auth_token|token|password)\s*[=:]\s*\S+", re.IGNORECASE),
-    re.compile(r"([A-Za-z]:\\[^\s\"']*cookies[^\s\"']*\.txt|/[^\s\"']*cookies[^\s\"']*\.txt)", re.IGNORECASE),
+_REDACT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(
+            r"(sessionid|sapisid|psid|sid|csrftoken|auth_token|token|password)\s*[=:]\s*\S+",
+            re.IGNORECASE,
+        ),
+        "[REDACTED]",
+    ),
+    (
+        re.compile(
+            r"([A-Za-z]:\\[^\s\"']*cookies[^\s\"']*\.txt|/[^\s\"']*cookies[^\s\"']*\.txt)",
+            re.IGNORECASE,
+        ),
+        "[REDACTED]",
+    ),
+    (
+        re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s:@]+:[^/\s@]+)@"),
+        r"\1[REDACTED]@",
+    ),
+    (
+        re.compile(r"(Authorization\s*[:=]\s*(?:Bearer|Basic)\s+)\S+", re.IGNORECASE),
+        r"\1[REDACTED]",
+    ),
 )
 
 
 class _PrivacyRedactingFilter(logging.Filter):
-    """Redact potential cookies, tokens, or cookie file paths before writing log records."""
+    """Redact potential cookies, tokens, proxy credentials, or cookie file paths before writing logs."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         try:
             msg = record.getMessage()
             redacted = msg
-            for pat in _REDACT_PATTERNS:
-                redacted = pat.sub("[REDACTED]", redacted)
+            for pat, repl in _REDACT_PATTERNS:
+                redacted = pat.sub(repl, redacted)
             if redacted != msg:
                 record.msg = redacted
                 record.args = ()

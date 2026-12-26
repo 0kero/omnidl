@@ -8,15 +8,16 @@ from typing import Any
 
 from .errors import OmniDLError, UnsupportedSiteError, classify_error
 from .fallback_extractor import fetch_and_extract_fallback
-from .instagram_media import (
-    fetch_instagram_album,
-    fetch_instagram_stories,
-    is_instagram_post_url,
-    is_instagram_story_url,
-)
+from .gallery_engine import has_gallery_dl_extractor, probe_gallery
+from .instagram_public import is_instagram_story_url
 from .models import FormatOption, MediaInfo, PlaylistEntry
 from .spotify_resolver import fetch_spotify_metadata, is_spotify_url
-from .url_utils import detect_platform, normalize_url, to_canonical_playlist_url
+from .url_utils import (
+    detect_platform,
+    is_image_first_url,
+    normalize_url,
+    to_canonical_playlist_url,
+)
 
 
 class SilentYtdlpLogger:
@@ -197,12 +198,25 @@ def probe_media(
     proxy: str | None = None,
     allow_playlist: bool = False,
     allow_fallback: bool = True,
+    prefer_image: bool = False,
     fetch_spotify_fn: Callable[..., Any] = fetch_spotify_metadata,
-    fetch_instagram_fn: Callable[..., Any] = fetch_instagram_album,
+    probe_gallery_fn: Callable[..., MediaInfo | None] = probe_gallery,
     fetch_fallback_fn: Callable[..., Any] = fetch_and_extract_fallback,
 ) -> MediaInfo:
     """Inspect a URL and return metadata & available formats without downloading."""
     url = normalize_url(raw_url)
+
+    # Image-first sites, Instagram Stories, or explicit Image mode -> gallery engine first
+    if prefer_image or is_image_first_url(url) or is_instagram_story_url(url):
+        gal_info = probe_gallery_fn(
+            url,
+            cookies_file=cookies_file,
+            cookies_from_browser=cookies_from_browser,
+            proxy=proxy,
+        )
+        if gal_info is not None:
+            return gal_info
+
     if is_spotify_url(url):
         try:
             collection = fetch_spotify_fn(url, proxy=proxy)
@@ -231,6 +245,7 @@ def probe_media(
                 thumbnail_url=collection.cover_url,
                 webpage_url=url,
                 warning_note=collection.truncated_limit_note,
+                media_kind="audio",
                 extractor="omnidl-spotify",
             )
         except Exception as exc:
@@ -304,63 +319,24 @@ def probe_media(
             except Exception:
                 pass
 
-        # Tier-2a Instagram Stories fallback (supports both video and photo stories via web API)
-        if allow_fallback and is_instagram_story_url(url):
-            story_col = fetch_instagram_stories(
-                url,
-                cookies_file=cookies_file,
-                cookies_from_browser=cookies_from_browser,
-                proxy=proxy,
-            )
-            if story_col and story_col.items:
-                count = len(story_col.items)
-                entries = [
-                    PlaylistEntry(
-                        index=idx,
-                        title=f"{story_col.title} #{idx} ({'Video' if it.is_video else 'Photo'})",
-                        duration_seconds=it.duration_seconds,
-                    )
-                    for idx, it in enumerate(story_col.items, start=1)
-                ]
-                total_dur = sum(it.duration_seconds or 0.0 for it in story_col.items) or None
-                return MediaInfo(
-                    url=url,
-                    title=story_col.title,
-                    uploader=story_col.username,
-                    platform="Instagram",
-                    duration_seconds=total_dur,
-                    is_playlist=count > 1,
-                    playlist_count=count if count > 1 else None,
-                    playlist_entries=entries if count > 1 else [],
-                    thumbnail_url=story_col.cover_url,
-                    webpage_url=url,
-                    extractor="omnidl-instagram-story",
-                )
-
-        # Tier-2b Instagram photo/album probe fallback
-        if allow_fallback and is_instagram_post_url(url):
+        # Tier-2a Universal Image / Gallery / Stories probe fallback (gallery-dl + direct/OG)
+        if allow_fallback and (
+            classified.category
+            in ("unavailable", "unsupported_site", "download_failed", "auth_required")
+            or has_gallery_dl_extractor(url)
+        ):
             try:
-                ig_kwargs: dict[str, Any] = {"cookies_file": cookies_file, "proxy": proxy}
-                if cookies_from_browser:
-                    ig_kwargs["cookies_from_browser"] = cookies_from_browser
-                album = fetch_instagram_fn(url, **ig_kwargs)
-                if album and album.image_urls:
-                    count = len(album.image_urls)
-                    entries = [
-                        PlaylistEntry(index=i, title=f"{album.title} — Photo #{i}")
-                        for i in range(1, count + 1)
-                    ]
-                    return MediaInfo(
-                        url=url,
-                        title=album.title,
-                        platform="Instagram",
-                        is_playlist=count > 1,
-                        playlist_count=count if count > 1 else None,
-                        playlist_entries=entries if count > 1 else [],
-                        thumbnail_url=album.image_urls[0],
-                        webpage_url=url,
-                        extractor="omnidl-instagram-photo",
-                    )
+                gal_info = probe_gallery_fn(
+                    url,
+                    cookies_file=cookies_file,
+                    cookies_from_browser=cookies_from_browser,
+                    proxy=proxy,
+                )
+                if gal_info is not None:
+                    return gal_info
+            except OmniDLError as gal_err:
+                if gal_err.category == "auth_required":
+                    raise gal_err from exc
             except Exception:
                 pass
 
