@@ -1,5 +1,7 @@
 """OmniDL — Universal Python Video & Audio Downloader."""
 
+__version__ = "3.1.1"
+
 from .updater import (
     AppUpdateCheckResult,
     UpdateCheckResult,
@@ -50,8 +52,6 @@ from .queue_manager import QueueItem, QueueManager  # noqa: E402
 from .queue_store import QueueStore  # noqa: E402
 from .service import OmniDLService  # noqa: E402
 from .size_estimator import SizeEstimate, estimate_download_size, format_size_bytes  # noqa: E402
-
-__version__ = "3.1.0"
 
 __all__ = [
     "__version__",

@@ -2,6 +2,33 @@
 
 All notable changes to **OmniDL** are documented in this file.
 
+## [3.1.1] — 2026-12-26 (Safety, Cookie Isolation, Atomic Installer, SponsorBlock & UX Polish)
+### Added
+- **SponsorBlock Setting in Desktop UI (`config.py`, `service.py`, `webui/`)**: Exposes OmniDL's built-in YouTube SponsorBlock integration in Settings (`Off` / `Mark as Chapters` / `Auto-Remove`) and honors it across both Desktop UI and CLI.
+- **Authenticated Instagram Stories & Highlights Extractor (`instagram_media.py`, `probe_service.py`, `engine.py`)**: Native web API fallback supporting both **video** and **photo** Instagram Stories & Highlights with strict `instagram.com` cookie scoping and explicit `sessionid` login validation.
+- **Persistent Spotify 100-Track Notice Banner (`index.html`, `app.js`, `styles.css`)**: Displays a crisp single-line amber banner directly beneath the Preview Card whenever a Spotify playlist hits the 100-track public embed limit.
+- **Spotify Partial Failure Reporting (`spotify_pipeline.py`, `models.py`, `cli.py`, `app.js`)**: Reports exact succeeded/total counts (`Downloaded X of Y Spotify tracks`) and lists every missing track name across WebUI, Activity Log, History, and CLI instead of silently hiding missing tracks.
+
+### Security & Fixed
+- **Clean Filenames Without Media IDs (`format_selector.py`, `instagram_media.py`)**: Removed `[%(id)s]` and Instagram `[shortcode]` suffixes from default saved filenames while keeping `[1080p]` quality tags on video files and automatic `(2)` deduplication on photos.
+- **Pick Mode Defaults to None (`app.js`)**: Playlist `Pick Tracks` / `Pick Videos` now starts with `0` items selected so you can immediately pick only the specific items you want without clicking `None` first.
+- **Cancel Cleanup Data-Loss Fix (`engine.py`)**: Snapshots pre-existing files in the output directory before starting a download so cancelling a re-download of the same media ID NEVER deletes previously completed files (only newly created partial/temp files are removed).
+- **Strict Instagram Cookie Domain Scoping (`instagram_media.py`)**: Filters `cookies.txt` strictly to `instagram.com` domains before sending HTTP requests and never forwards session cookies to third-party CDN image hosts.
+- **`open_path` Containment & Executable Guard (`bridge.py`)**: Restricts `open_path` strictly to paths inside the configured download directory or previously recorded in `HistoryStore`, and refuses to launch executable/script extensions (`.exe`, `.bat`, `.ps1`, `.cmd`, `.lnk`, etc.).
+- **Atomic Staging Swap in Windows Installer (`windows_installer.py`)**: Stages the new bundle before swapping directories (with automatic rollback on lock error) so a locked subprocess/DLL can never leave a half-deleted installation.
+- **CLI Config & Flag Fixes (`cli.py`)**: Fixed `bool_fields` parsing for `default_subtitles` and `short_video_best_quality`, added `--no-subs`, made `inspect` honor `default_proxy`, and validated `sponsorblock` / `concurrent_fragments`.
+- **Resolution Tag in Video Filenames (`format_selector.py`)**: Appends conditional `%(height& [{}p]|)s` to default Video filename templates so downloading the same video at `360p` and later at `1080p` produces distinct files instead of silently skipping.
+- **Queue Worker Exception Isolation (`queue_manager.py`)**: Wraps `engine.download()` in `_run_loop()` with exception handling so an unexpected error marks that item `failed` and continues processing remaining queued items instead of wedging the queue worker.
+- **4K Transcode H.264 Level Fix (`media_processor.py`)**: Removed hardcoded `-level 4.1` during WhatsApp-compatible MP4 transcoding so FFmpeg/libx264 automatically selects the compliant H.264 level for 1440p and 4K videos.
+- **Bundled FFmpeg & Deno PATH Priority (`ffmpeg_resolver.py`, `js_runtime.py`)**: Always prefers OmniDL's bundled `bin/` binaries at position 0 of process `PATH` ahead of stale system binaries.
+- **Windows Atomic Config Save Retry (`config.py`)**: Retries transient `PermissionError` during atomic `config.json` replacement on Windows.
+- **WebUI UX Polish (`app.js`)**: Blocks global `Ctrl+V` behind open Confirm Modals, extends `warn`/`err` toasts to 6 seconds (click-to-dismiss), and displays `tracks` instead of `videos` for audio/Spotify playlists.
+
+### Removed
+- Removed dead cookie-authenticated Spotify pagination code (blocked by Spotify's 2026 TOTP/anti-bot check) to keep `spotify_resolver.py` lean and honest.
+
+---
+
 ## [3.1.0] — 2026-12-26 (Security Hardening, Deno JS Runtime, Short-Video Auto-Best & Spotify Pagination)
 ### Added
 - **Bundled Deno JavaScript Runtime (`js_runtime.py`, `doctor.py`, `build_desktop.py`, `release.yml`)**: Detects and exposes bundled `deno.exe` (or system `deno`/`node`/`bun`/`qjs`) on `PATH` for full YouTube EJS format extraction on clean Windows PCs, with a dedicated `omnidl doctor` health check.

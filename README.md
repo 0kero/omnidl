@@ -36,8 +36,8 @@
 ## Download & Install (Windows — No Python Required)
 
 1. Open [**Releases**](https://github.com/0kero/omnidl/releases) and download either:
-   - **`OmniDL-v3.1.0-Setup.exe`** *(Recommended — per-user installer into `%LOCALAPPDATA%\Programs\OmniDL`, registers in Windows Search, Start Menu, Desktop & Installed Apps with clean uninstall, no admin rights required)*, **or**
-   - **`OmniDL-v3.1.0-Windows.zip`** *(Portable — extract anywhere and launch `OmniDL.exe`)*.
+   - **`OmniDL-v3.1.1-Setup.exe`** *(Recommended — per-user installer into `%LOCALAPPDATA%\Programs\OmniDL`, registers in Windows Search, Start Menu, Desktop & Installed Apps with clean uninstall, no admin rights required)*, **or**
+   - **`OmniDL-v3.1.1-Windows.zip`** *(Portable — extract anywhere and launch `OmniDL.exe`)*.
 2. *(Optional)* Verify file integrity against `SHA256SUMS.txt`:
    ```powershell
    Get-FileHash .\OmniDL-v3.1.0-Setup.exe -Algorithm SHA256

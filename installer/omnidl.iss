@@ -1,6 +1,6 @@
 ; Inno Setup 6 Installer Script for OmniDL (Per-User Windows Installation, No Admin Required)
 #ifndef MyAppVersion
-  #define MyAppVersion "3.1.0"
+  #define MyAppVersion "3.1.1"
 #endif
 
 [Setup]
