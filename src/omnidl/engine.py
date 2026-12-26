@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import shutil
 import threading
 import time
 from collections.abc import Callable, Sequence
@@ -13,6 +15,7 @@ from .errors import (
     DownloadCancelledError,
     MissingDependencyError,
     OmniDLError,
+    StorageError,
     classify_error,
 )
 from .fallback_extractor import download_direct_stream, fetch_and_extract_fallback
@@ -75,6 +78,43 @@ from .url_utils import (
     sanitize_filename,
     to_canonical_playlist_url,
 )
+
+_LOGGER = logging.getLogger("omnidl.engine")
+
+
+def preflight_storage_check(
+    output_dir: Path,
+    *,
+    min_free_bytes: int = 50 * 1024 * 1024,
+) -> None:
+    """Verify output directory is creatable/writable and has reasonable free disk space."""
+    target = Path(output_dir).expanduser()
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        probe_file = target / ".omnidl_write_probe"
+        probe_file.write_bytes(b"")
+        probe_file.unlink(missing_ok=True)
+    except OSError as exc:
+        raise StorageError(
+            f"Output folder is not writable: {target} ({exc})",
+            category="permission_denied",
+            suggestion="Choose a writable Save To folder (e.g. Downloads\\OmniDL).",
+            original_error=exc,
+        ) from exc
+
+    try:
+        usage = shutil.disk_usage(target)
+        if usage.free < min_free_bytes:
+            free_mb = usage.free / (1024 * 1024)
+            raise StorageError(
+                f"Low disk space in {target} ({free_mb:.1f} MB free).",
+                category="disk_full",
+                suggestion="Free up disk space or pick another drive before downloading.",
+            )
+    except StorageError:
+        raise
+    except OSError:
+        pass
 
 
 def _cleanup_cookies_file(path: Path | None) -> bool:
@@ -237,6 +277,12 @@ class DownloadEngine:
             base_dir = Path(request.output_dir).expanduser()
             if base_dir.name.lower() != platform_folder.lower():
                 effective_request = replace(request, output_dir=base_dir / platform_folder)
+
+        try:
+            preflight_storage_check(effective_request.output_dir)
+        except StorageError as exc:
+            _LOGGER.warning("Preflight storage check failed: %s", exc)
+            return self._failure_result(url, effective_request, platform, started, exc)
 
         ffmpeg_info = self.get_ffmpeg_info(effective_request.ffmpeg_location)
 
@@ -467,6 +513,7 @@ class DownloadEngine:
                 Path(request.output_dir).expanduser(),
                 cookies_file=request.cookies_file,
                 proxy=request.proxy,
+                overwrite=request.overwrite,
                 on_progress=on_progress,
                 cancel_event=cancel_event,
             )
@@ -814,6 +861,7 @@ class DownloadEngine:
                     fb.title,
                     referer=url,
                     proxy=request.proxy,
+                    overwrite=request.overwrite,
                     on_progress=on_progress,
                     cancel_event=cancel_event,
                 )

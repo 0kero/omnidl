@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
+import threading
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from platformdirs import user_config_dir
 
 from .models import AudioFormat, DownloadMode, VideoQuality, default_downloads_dir
+
+_CONFIG_LOCK = threading.Lock()
 
 
 def get_config_path() -> Path:
@@ -64,9 +68,24 @@ def load_config(path: Path | None = None) -> UserConfig:
 
 
 def save_config(config: UserConfig, path: Path | None = None) -> Path:
+    """Atomically persist UserConfig to disk (safe against concurrent threads or crashes)."""
     cfg_path = path or get_config_path()
-    cfg_path.parent.mkdir(parents=True, exist_ok=True)
-    cfg_path.write_text(json.dumps(asdict(config), indent=2), encoding="utf-8")
+    payload = json.dumps(asdict(config), indent=2)
+    with _CONFIG_LOCK:
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=".config_", suffix=".tmp", dir=str(cfg_path.parent)
+        )
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
+            tmp_path.replace(cfg_path)
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
     return cfg_path
 
 

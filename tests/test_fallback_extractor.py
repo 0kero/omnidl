@@ -2,7 +2,15 @@
 
 from __future__ import annotations
 
-from omnidl.fallback_extractor import extract_media_from_html
+import io
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from omnidl.fallback_extractor import download_direct_stream, extract_media_from_html
+from omnidl.models import ProgressEvent
 
 
 def test_extract_media_from_html_discovers_and_ranks_sources() -> None:
@@ -52,3 +60,47 @@ def test_extract_media_ignores_blob_and_data_urls() -> None:
     html = '<video src="blob:https://example.com/1234"></video><audio src="data:audio/mp3;base64,AAA"></audio>'
     media = extract_media_from_html(html, "https://example.com/")
     assert media.candidates == []
+
+
+def test_download_direct_stream_deduplicates_and_reports_speed_eta(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = b"0123456789" * 1024
+
+    class _FakeResp:
+        headers = {"Content-Length": str(len(payload))}
+
+        def __init__(self) -> None:
+            self._buf = io.BytesIO(payload)
+
+        def read(self, n: int = -1) -> bytes:
+            return self._buf.read(n)
+
+        def __enter__(self) -> _FakeResp:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+    class _FakeOpener:
+        def open(self, _req: Any, timeout: float = 30.0) -> _FakeResp:
+            return _FakeResp()
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *a, **kw: _FakeOpener())
+
+    existing = tmp_path / "Sample Clip.mp4"
+    existing.write_bytes(b"existing-file")
+
+    events: list[ProgressEvent] = []
+    saved = download_direct_stream(
+        "https://cdn.example.com/video/clip.mp4",
+        tmp_path,
+        "Sample Clip",
+        overwrite=False,
+        on_progress=events.append,
+    )
+    assert saved == tmp_path / "Sample Clip (2).mp4"
+    assert existing.read_bytes() == b"existing-file"
+    assert saved.read_bytes() == payload
+    assert events and events[-1].speed_bytes_per_sec is not None
+    assert events[-1].percent == 100.0

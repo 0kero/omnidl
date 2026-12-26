@@ -237,18 +237,12 @@ def probe_media(
     if proxy:
         opts["proxy"] = proxy
 
-    try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(probe_url, download=False)
-        if not info:
-            raise UnsupportedSiteError("No media metadata returned for this URL.")
-        media = info_dict_to_media_info(url, info)
-        # For playlists, sample the first entry's formats so GUI shows real resolutions & accurate total size
+    def _maybe_sample_playlist(media: MediaInfo, active_opts: dict[str, Any]) -> MediaInfo:
         if media.is_playlist and media.playlist_entries and not media.formats:
             first_url = next((e.url for e in media.playlist_entries if e.url), None)
             if first_url:
                 sample_opts = {
-                    **opts,
+                    **active_opts,
                     "noplaylist": True,
                     "yes_playlist": False,
                     "extract_flat": False,
@@ -265,18 +259,25 @@ def probe_media(
                 except Exception:
                     pass
         return media
+
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(probe_url, download=False)
+        if not info:
+            raise UnsupportedSiteError("No media metadata returned for this URL.")
+        return _maybe_sample_playlist(info_dict_to_media_info(url, info), opts)
     except Exception as exc:
         classified = classify_error(exc)
 
-        # Retry with browser TLS impersonation if helpful
+        # Retry with browser TLS impersonation if helpful (preserving canonical playlist URL + sampling)
         impersonate_target = get_impersonate_target()
         if impersonate_target is not None and should_retry_with_impersonation(classified):
             try:
                 opts["impersonate"] = impersonate_target
                 with yt_dlp.YoutubeDL(opts) as ydl:
-                    info = ydl.extract_info(url, download=False)
+                    info = ydl.extract_info(probe_url, download=False)
                 if info:
-                    return info_dict_to_media_info(url, info)
+                    return _maybe_sample_playlist(info_dict_to_media_info(url, info), opts)
             except Exception:
                 pass
 

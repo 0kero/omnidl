@@ -19,7 +19,7 @@ def parse_rate_limit(spec: str | None) -> int | None:
     """Convert a rate-limit string like '5M', '500K', or '1048576' to bytes/sec."""
     if not spec:
         return None
-    cleaned = spec.strip().upper().rstrip("/S").rstrip("B")
+    cleaned = re.sub(r"(?:B/S|/S|B)$", "", spec.strip().upper())
     match = re.fullmatch(r"(\d+(?:\.\d+)?)([KMG]?)", cleaned)
     if not match:
         raise ValueError(f"Invalid rate limit '{spec}'. Examples: '500K', '2M', '5.5M'.")

@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
+import csv
 import json
 import sqlite3
+import threading
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -56,20 +60,28 @@ def _calc_files_size(paths: list[Path]) -> int:
 
 
 class HistoryStore:
-    """Thread-safe SQLite store for completed and failed download records."""
+    """Thread-safe SQLite store (WAL mode + Lock) for completed and failed download records."""
 
     def __init__(self, db_path: Path | None = None) -> None:
         self.db_path = db_path or get_history_db_path()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
         self._init_schema()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextlib.contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(str(self.db_path), timeout=10.0)
-        conn.row_factory = sqlite3.Row
-        return conn
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA busy_timeout = 10000")
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     def _init_schema(self) -> None:
-        with self._connect() as conn:
+        with self._lock, self._connect() as conn:
+            conn.execute("PRAGMA journal_mode = WAL")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS downloads (
@@ -107,7 +119,7 @@ class HistoryStore:
         fmt_summary = _summarize_format(request, result)
         title = result.title or result.url
 
-        with self._connect() as conn:
+        with self._lock, self._connect() as conn:
             cur = conn.execute(
                 """
                 INSERT INTO downloads (
@@ -154,7 +166,7 @@ class HistoryStore:
         sql = f"SELECT * FROM downloads {where} ORDER BY id DESC LIMIT ?"
         params.append(max(1, limit))
 
-        with self._connect() as conn:
+        with self._lock, self._connect() as conn:
             rows = conn.execute(sql, params).fetchall()
 
         entries: list[HistoryEntry] = []
@@ -180,16 +192,85 @@ class HistoryStore:
         return entries
 
     def delete_entry(self, entry_id: int) -> bool:
-        with self._connect() as conn:
+        with self._lock, self._connect() as conn:
             cur = conn.execute("DELETE FROM downloads WHERE id = ?", (entry_id,))
             return bool(cur.rowcount and cur.rowcount > 0)
 
     def clear(self) -> int:
-        with self._connect() as conn:
+        with self._lock, self._connect() as conn:
             cur = conn.execute("DELETE FROM downloads")
             return int(cur.rowcount or 0)
 
     def count(self) -> int:
-        with self._connect() as conn:
+        with self._lock, self._connect() as conn:
             row = conn.execute("SELECT COUNT(*) FROM downloads").fetchone()
             return int(row[0]) if row else 0
+
+    def export_entries(self, dest_path: Path, *, fmt: str = "json", limit: int = 10000) -> int:
+        """Export recorded history entries to a JSON or CSV file."""
+        entries = self.list_entries(limit=limit)
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        normalized_fmt = fmt.strip().lower()
+
+        if normalized_fmt == "json":
+            payload = [
+                {
+                    "id": e.id,
+                    "created_at": e.created_at,
+                    "url": e.url,
+                    "title": e.title,
+                    "platform": e.platform,
+                    "mode": e.mode,
+                    "format_summary": e.format_summary,
+                    "status": e.status,
+                    "file_paths": [str(p) for p in e.file_paths],
+                    "total_size_bytes": e.total_size_bytes,
+                    "elapsed_seconds": e.elapsed_seconds,
+                    "extractor_used": e.extractor_used,
+                    "error_message": e.error_message,
+                }
+                for e in entries
+            ]
+            dest_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+            return len(entries)
+
+        if normalized_fmt == "csv":
+            fieldnames = [
+                "id",
+                "created_at",
+                "status",
+                "platform",
+                "mode",
+                "format_summary",
+                "title",
+                "url",
+                "total_size_bytes",
+                "elapsed_seconds",
+                "extractor_used",
+                "file_paths",
+                "error_message",
+            ]
+            with dest_path.open("w", newline="", encoding="utf-8-sig") as fh:
+                writer = csv.DictWriter(fh, fieldnames=fieldnames)
+                writer.writeheader()
+                for e in entries:
+                    writer.writerow(
+                        {
+                            "id": e.id,
+                            "created_at": e.created_at,
+                            "status": e.status,
+                            "platform": e.platform,
+                            "mode": e.mode,
+                            "format_summary": e.format_summary,
+                            "title": e.title,
+                            "url": e.url,
+                            "total_size_bytes": e.total_size_bytes,
+                            "elapsed_seconds": e.elapsed_seconds,
+                            "extractor_used": e.extractor_used,
+                            "file_paths": "; ".join(str(p) for p in e.file_paths),
+                            "error_message": e.error_message or "",
+                        }
+                    )
+            return len(entries)
+
+        raise ValueError(f"Unsupported export format '{fmt}'. Choose 'json' or 'csv'.")

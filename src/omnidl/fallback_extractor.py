@@ -6,6 +6,7 @@ import json
 import re
 import ssl
 import threading
+import time
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -197,6 +198,20 @@ def fetch_and_extract_fallback(
     return extract_media_from_html(html, final_url)
 
 
+def _resolve_unique_path(dest: Path, *, overwrite: bool) -> Path:
+    """Avoid silently clobbering existing files when overwrite=False."""
+    if overwrite or not dest.exists():
+        return dest
+    stem = dest.stem
+    suffix = dest.suffix
+    parent = dest.parent
+    for idx in range(2, 1000):
+        cand = parent / f"{stem} ({idx}){suffix}"
+        if not cand.exists():
+            return cand
+    return dest
+
+
 def download_direct_stream(
     media_url: str,
     output_dir: Path,
@@ -205,16 +220,17 @@ def download_direct_stream(
     referer: str | None = None,
     proxy: str | None = None,
     timeout: float = 30.0,
+    overwrite: bool = False,
     on_progress: Callable[[ProgressEvent], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> Path:
-    """Stream a direct media URL to disk with progress reporting and cancellation."""
+    """Stream a direct media URL to disk with progress reporting, speed/ETA, and cancellation."""
     output_dir.mkdir(parents=True, exist_ok=True)
     ext = Path(urlparse(media_url).path).suffix.lower()
     if not ext or len(ext) > 6:
         ext = ".mp4"
     safe_name = sanitize_filename(title)
-    dest = output_dir / f"{safe_name}{ext}"
+    dest = _resolve_unique_path(output_dir / f"{safe_name}{ext}", overwrite=overwrite)
 
     ssl_ctx = ssl.create_default_context(cafile=certifi.where())
     handlers: list[urllib.request.BaseHandler] = [urllib.request.HTTPSHandler(context=ssl_ctx)]
@@ -229,6 +245,7 @@ def download_direct_stream(
 
     part_file = dest.with_suffix(dest.suffix + ".part")
     downloaded = 0
+    started_at = time.monotonic()
     try:
         with opener.open(req, timeout=timeout) as resp, part_file.open("wb") as fh:
             total_header = resp.headers.get("Content-Length")
@@ -243,6 +260,9 @@ def download_direct_stream(
                 fh.write(chunk)
                 downloaded += len(chunk)
                 if on_progress is not None:
+                    elapsed = max(0.001, time.monotonic() - started_at)
+                    speed = downloaded / elapsed
+                    eta = ((total_bytes - downloaded) / speed) if (total_bytes and speed > 0) else None
                     pct = (downloaded / total_bytes * 100.0) if total_bytes else None
                     on_progress(
                         ProgressEvent(
@@ -250,6 +270,8 @@ def download_direct_stream(
                             percent=pct,
                             downloaded_bytes=downloaded,
                             total_bytes=total_bytes,
+                            speed_bytes_per_sec=speed,
+                            eta_seconds=eta,
                             filename=dest.name,
                             message=f"Downloading {dest.name}",
                         )

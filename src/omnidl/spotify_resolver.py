@@ -445,6 +445,9 @@ def apply_spotify_tags(
             return True
 
         if ext == ".opus":
+            import base64
+
+            from mutagen.flac import Picture
             from mutagen.oggopus import OggOpus
 
             audio = OggOpus(str(file_path))
@@ -455,6 +458,14 @@ def apply_spotify_tags(
                 audio["album"] = track.album
             if track.track_number:
                 audio["tracknumber"] = str(track.track_number)
+            if cover_bytes:
+                pic = Picture()
+                pic.type = 3
+                pic.mime = "image/png" if cover_bytes.startswith(b"\x89PNG") else "image/jpeg"
+                pic.data = cover_bytes
+                audio["metadata_block_picture"] = [
+                    base64.b64encode(pic.write()).decode("ascii")
+                ]
             audio.save()
             return True
     except Exception:

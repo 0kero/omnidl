@@ -17,7 +17,7 @@ activate_engine_overlay()
 
 from .config import UserConfig, load_config, reset_config, save_config  # noqa: E402
 from .doctor import DoctorReport, run_doctor  # noqa: E402
-from .engine import DownloadEngine  # noqa: E402
+from .engine import DownloadEngine, preflight_storage_check  # noqa: E402
 from .errors import (  # noqa: E402
     AuthenticationRequiredError,
     DownloadCancelledError,
@@ -28,10 +28,12 @@ from .errors import (  # noqa: E402
     NetworkError,
     OmniDLError,
     RateLimitedError,
+    StorageError,
     UnavailableMediaError,
     UnsupportedSiteError,
 )
 from .history import HistoryEntry, HistoryStore  # noqa: E402
+from .logging_setup import configure_logging, get_log_file_path  # noqa: E402
 from .models import (  # noqa: E402
     AudioFormat,
     BatchSummary,
@@ -46,9 +48,10 @@ from .models import (  # noqa: E402
 )
 from .queue_manager import QueueItem, QueueManager  # noqa: E402
 from .queue_store import QueueStore  # noqa: E402
+from .service import OmniDLService  # noqa: E402
 from .size_estimator import SizeEstimate, estimate_download_size, format_size_bytes  # noqa: E402
 
-__version__ = "2.9.0"
+__version__ = "2.9.9"
 
 __all__ = [
     "__version__",
@@ -73,12 +76,14 @@ __all__ = [
     "MissingDependencyError",
     "NetworkError",
     "OmniDLError",
+    "OmniDLService",
     "ProgressEvent",
     "QueueItem",
     "QueueManager",
     "QueueStore",
     "RateLimitedError",
     "SizeEstimate",
+    "StorageError",
     "UnavailableMediaError",
     "UnsupportedSiteError",
     "UpdateCheckResult",
@@ -88,11 +93,14 @@ __all__ = [
     "activate_engine_overlay",
     "check_for_app_update",
     "check_for_updates",
+    "configure_logging",
     "estimate_download_size",
     "format_size_bytes",
     "get_active_ytdlp_version",
+    "get_log_file_path",
     "install_update",
     "load_config",
+    "preflight_storage_check",
     "reset_config",
     "reset_engine_overlay",
     "run_doctor",

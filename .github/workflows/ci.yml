@@ -32,5 +32,5 @@ jobs:
       - name: Lint with Ruff
         run: python -m ruff check .
 
-      - name: Run test suite with coverage
-        run: python -m pytest --cov=omnidl --cov-report=term-missing -q
+      - name: Run test suite with coverage gate
+        run: python -m pytest --cov=omnidl --cov-report=term-missing --cov-fail-under=68 -q

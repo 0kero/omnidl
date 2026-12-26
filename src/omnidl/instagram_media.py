@@ -7,6 +7,7 @@ import json
 import re
 import ssl
 import threading
+import time
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -363,71 +364,136 @@ def fetch_instagram_album(
     return None
 
 
+def _unique_photo_dest(dest: Path, *, overwrite: bool) -> Path:
+    if overwrite or not dest.exists():
+        return dest
+    for idx in range(2, 1000):
+        cand = dest.with_name(f"{dest.stem} ({idx}){dest.suffix}")
+        if not cand.exists():
+            return cand
+    return dest
+
+
+def _http_get_with_retry(
+    url: str,
+    *,
+    cookies_file: Path | None = None,
+    proxy: str | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: float = 25.0,
+    attempts: int = 2,
+) -> tuple[str, bytes]:
+    last_exc: Exception | None = None
+    for attempt in range(max(1, attempts)):
+        try:
+            return _http_get(
+                url,
+                cookies_file=cookies_file,
+                proxy=proxy,
+                headers=headers,
+                timeout=timeout,
+            )
+        except Exception as exc:
+            last_exc = exc
+            if attempt + 1 < attempts:
+                time.sleep(0.5)
+    assert last_exc is not None
+    raise last_exc
+
+
 def download_instagram_album(
     album: InstagramAlbum,
     output_dir: Path,
     *,
     cookies_file: Path | None = None,
     proxy: str | None = None,
+    overwrite: bool = False,
     on_progress: Callable[[ProgressEvent], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> list[Path]:
-    """Download all discovered photos in an Instagram album to output_dir."""
+    """Download all discovered photos in an Instagram album atomically to output_dir."""
     output_dir.mkdir(parents=True, exist_ok=True)
     base_name = sanitize_filename(album.title, max_length=120)
     saved: list[Path] = []
     total = len(album.image_urls)
 
-    for idx, img_url in enumerate(album.image_urls, start=1):
-        if cancel_event is not None and cancel_event.is_set():
-            raise DownloadCancelledError("Download cancelled by user.")
+    try:
+        for idx, img_url in enumerate(album.image_urls, start=1):
+            if cancel_event is not None and cancel_event.is_set():
+                raise DownloadCancelledError("Download cancelled by user.")
 
-        ctype, data = _http_get(
-            img_url,
-            cookies_file=cookies_file,
-            proxy=proxy,
-            headers={"Referer": "https://www.instagram.com/"},
-            timeout=25.0,
-        )
+            ctype, data = _http_get_with_retry(
+                img_url,
+                cookies_file=cookies_file,
+                proxy=proxy,
+                headers={"Referer": "https://www.instagram.com/"},
+                timeout=25.0,
+                attempts=2,
+            )
 
-        ext = Path(urlparse(img_url).path).suffix.lower()
-        if ext not in (".jpg", ".jpeg", ".png", ".webp"):
-            if "webp" in ctype:
-                ext = ".webp"
-            elif "png" in ctype:
-                ext = ".png"
+            if cancel_event is not None and cancel_event.is_set():
+                raise DownloadCancelledError("Download cancelled by user.")
+
+            ext = Path(urlparse(img_url).path).suffix.lower()
+            if ext not in (".jpg", ".jpeg", ".png", ".webp"):
+                if "webp" in ctype:
+                    ext = ".webp"
+                elif "png" in ctype:
+                    ext = ".png"
+                else:
+                    ext = ".jpg"
+
+            suffix = f"_{idx:02d}" if total > 1 else ""
+            # Convert WebP to universal high-quality JPEG when Pillow is available
+            dest: Path
+            out_bytes: bytes = data
+            if ext == ".webp":
+                try:
+                    import io
+
+                    from PIL import Image
+
+                    img = Image.open(io.BytesIO(data)).convert("RGB")
+                    buf = io.BytesIO()
+                    img.save(buf, format="JPEG", quality=95)
+                    out_bytes = buf.getvalue()
+                    dest = _unique_photo_dest(
+                        output_dir / f"{base_name} [{album.shortcode}]{suffix}.jpg",
+                        overwrite=overwrite,
+                    )
+                except Exception:
+                    dest = _unique_photo_dest(
+                        output_dir / f"{base_name} [{album.shortcode}]{suffix}{ext}",
+                        overwrite=overwrite,
+                    )
             else:
-                ext = ".jpg"
+                dest = _unique_photo_dest(
+                    output_dir / f"{base_name} [{album.shortcode}]{suffix}{ext}",
+                    overwrite=overwrite,
+                )
 
-        suffix = f"_{idx:02d}" if total > 1 else ""
-        # Convert WebP to universal high-quality JPEG when Pillow is available
-        if ext == ".webp":
+            part = dest.with_suffix(dest.suffix + ".part")
             try:
-                import io
-
-                from PIL import Image
-
-                img = Image.open(io.BytesIO(data)).convert("RGB")
-                dest = output_dir / f"{base_name} [{album.shortcode}]{suffix}.jpg"
-                img.save(dest, format="JPEG", quality=95)
-                saved.append(dest)
+                part.write_bytes(out_bytes)
+                part.replace(dest)
             except Exception:
-                dest = output_dir / f"{base_name} [{album.shortcode}]{suffix}{ext}"
-                dest.write_bytes(data)
-                saved.append(dest)
-        else:
-            dest = output_dir / f"{base_name} [{album.shortcode}]{suffix}{ext}"
-            dest.write_bytes(data)
+                part.unlink(missing_ok=True)
+                raise
+
             saved.append(dest)
 
-        if on_progress is not None:
-            on_progress(
-                ProgressEvent(
-                    status="downloading",
-                    percent=(idx / total) * 100.0,
-                    filename=dest.name,
-                    message=f"Downloaded photo {idx}/{total}",
+            if on_progress is not None:
+                on_progress(
+                    ProgressEvent(
+                        status="downloading",
+                        percent=(idx / total) * 100.0,
+                        filename=dest.name,
+                        message=f"Downloaded photo {idx}/{total}",
+                    )
                 )
-            )
+    except DownloadCancelledError:
+        for p in saved:
+            p.unlink(missing_ok=True)
+        raise
 
     return saved

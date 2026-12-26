@@ -60,6 +60,14 @@ def test_history_record_search_delete_and_clear(tmp_path: Path) -> None:
     assert len(yt_only) == 1
     assert yt_only[0].id == id1
 
+    # Export JSON & CSV
+    json_out = tmp_path / "history.json"
+    csv_out = tmp_path / "history.csv"
+    assert store.export_entries(json_out, fmt="json") == 2
+    assert store.export_entries(csv_out, fmt="csv") == 2
+    assert "Python Tutorial" in json_out.read_text(encoding="utf-8")
+    assert "Python Tutorial" in csv_out.read_text(encoding="utf-8-sig")
+
     # Delete single & clear
     assert store.delete_entry(id1) is True
     assert store.delete_entry(999999) is False

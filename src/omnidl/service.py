@@ -1,0 +1,396 @@
+"""UI-agnostic application service facade for OmniDL (CLI, Desktop GUI, and v3.0 WebView2/API)."""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+from .config import UserConfig, load_config, save_config
+from .doctor import run_doctor
+from .engine import DownloadEngine, preflight_storage_check
+from .ffmpeg_resolver import resolve_and_expose_ffmpeg
+from .history import HistoryEntry, HistoryStore
+from .logging_setup import get_log_file_path
+from .models import (
+    AudioFormat,
+    ClipRange,
+    DownloadMode,
+    DownloadRequest,
+    DownloadResult,
+    MediaInfo,
+    ProgressEvent,
+    VideoQuality,
+)
+from .queue_manager import QueueItem, QueueManager
+from .queue_store import QueueStore
+from .size_estimator import estimate_download_size
+from .updater import (
+    check_for_app_update,
+    check_for_updates,
+    get_active_ytdlp_version,
+    get_data_dir,
+    install_update,
+)
+from .url_utils import has_playlist_context, suggest_download_mode
+
+
+def media_info_to_dict(info: MediaInfo) -> dict[str, Any]:
+    is_pure_pl, is_vid_in_pl = has_playlist_context(info.url)
+    return {
+        "url": info.url,
+        "title": info.title,
+        "uploader": info.uploader,
+        "platform": info.platform,
+        "duration_seconds": info.duration_seconds,
+        "is_playlist": info.is_playlist,
+        "playlist_count": info.playlist_count,
+        "playlist_entries": [
+            {
+                "index": e.index,
+                "title": e.title,
+                "duration_seconds": e.duration_seconds,
+                "url": e.url,
+            }
+            for e in info.playlist_entries
+        ],
+        "thumbnail_url": info.thumbnail_url,
+        "webpage_url": info.webpage_url,
+        "video_heights": list(info.video_heights),
+        "is_live": info.is_live,
+        "extractor": info.extractor,
+        "suggested_mode": suggest_download_mode(info.url).value,
+        "is_pure_playlist_url": is_pure_pl,
+        "is_video_in_playlist_url": is_vid_in_pl,
+    }
+
+
+def download_result_to_dict(res: DownloadResult) -> dict[str, Any]:
+    return {
+        "success": res.success,
+        "url": res.url,
+        "mode": res.mode.value,
+        "platform": res.platform,
+        "title": res.title,
+        "output_files": [str(p) for p in res.output_files],
+        "extractor_used": res.extractor_used,
+        "elapsed_seconds": round(res.elapsed_seconds, 2),
+        "error_category": res.error_category,
+        "error_message": res.error_message,
+        "suggestion": res.suggestion,
+        "skipped": res.skipped,
+    }
+
+
+def history_entry_to_dict(entry: HistoryEntry) -> dict[str, Any]:
+    return {
+        "id": entry.id,
+        "created_at": entry.created_at,
+        "url": entry.url,
+        "title": entry.title,
+        "platform": entry.platform,
+        "mode": entry.mode,
+        "format_summary": entry.format_summary,
+        "status": entry.status,
+        "file_paths": [str(p) for p in entry.file_paths],
+        "first_existing_file": next((str(p) for p in entry.file_paths if p.exists()), None),
+        "total_size_bytes": entry.total_size_bytes,
+        "elapsed_seconds": entry.elapsed_seconds,
+        "extractor_used": entry.extractor_used,
+        "error_message": entry.error_message,
+    }
+
+
+def queue_item_to_dict(item: QueueItem) -> dict[str, Any]:
+    return {
+        "item_id": item.item_id,
+        "url": item.url,
+        "platform": item.platform,
+        "title": item.display_title,
+        "status": item.status,
+        "mode": item.request.mode.value,
+        "quality": item.request.quality.value,
+        "audio_format": item.request.audio_format.value,
+        "progress_percent": round(item.progress_percent, 1),
+        "progress_message": item.progress_message,
+    }
+
+
+class OmniDLService:
+    """High-level JSON-friendly application controller decoupling any UI from core internals."""
+
+    def __init__(
+        self,
+        *,
+        app_version: str = "2.9.9",
+        config_path: Path | None = None,
+        history_store: HistoryStore | None = None,
+        queue_store: QueueStore | None = None,
+        engine: DownloadEngine | None = None,
+        auto_fetch_ffmpeg: bool = False,
+    ) -> None:
+        self._app_version = app_version
+        self._config_path = config_path
+        self._config = load_config(config_path)
+        self._history = history_store or HistoryStore()
+        self._queue_store = queue_store or QueueStore()
+        self._engine = engine or DownloadEngine(
+            ffmpeg_location=self._config.ffmpeg_location,
+            auto_fetch_ffmpeg=auto_fetch_ffmpeg,
+            history_store=self._history,
+            record_history=True,
+        )
+        self._queue = QueueManager(self._engine, store=self._queue_store)
+
+    @property
+    def engine(self) -> DownloadEngine:
+        return self._engine
+
+    @property
+    def queue(self) -> QueueManager:
+        return self._queue
+
+    @property
+    def history(self) -> HistoryStore:
+        return self._history
+
+    # ------------------------------------------------------------------
+    # App info, settings & diagnostics
+    # ------------------------------------------------------------------
+    def get_app_info(self) -> dict[str, Any]:
+        ff = resolve_and_expose_ffmpeg(self._config.ffmpeg_location, auto_fetch=False)
+        return {
+            "version": self._app_version,
+            "ytdlp_version": get_active_ytdlp_version(),
+            "ffmpeg_available": ff.available,
+            "ffmpeg_source": ff.source,
+            "has_ffprobe": ff.has_ffprobe,
+            "data_dir": str(get_data_dir()),
+            "log_file": str(get_log_file_path()),
+        }
+
+    def get_settings(self) -> dict[str, Any]:
+        self._config = load_config(self._config_path)
+        return asdict(self._config)
+
+    def update_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
+        cfg = load_config(self._config_path)
+        valid_fields = set(UserConfig.__dataclass_fields__.keys())
+        for key, value in patch.items():
+            if key not in valid_fields:
+                raise ValueError(f"Unknown setting '{key}'.")
+            if key == "default_subtitle_langs" and isinstance(value, str):
+                value = [x.strip() for x in value.split(",") if x.strip()] or ["en"]
+            setattr(cfg, key, value)
+        save_config(cfg, self._config_path)
+        self._config = cfg
+        return asdict(cfg)
+
+    def get_diagnostics(self, *, bootstrap_ffmpeg: bool = False) -> dict[str, Any]:
+        report = run_doctor(auto_fetch_ffmpeg=bootstrap_ffmpeg)
+        return {
+            "healthy": report.healthy,
+            "checks": [asdict(c) for c in report.checks],
+        }
+
+    def check_storage(self, output_dir: str | None = None) -> dict[str, Any]:
+        target = Path(output_dir or self._config.output_dir).expanduser()
+        try:
+            preflight_storage_check(target)
+            return {"ok": True, "path": str(target), "error": None}
+        except Exception as exc:
+            return {"ok": False, "path": str(target), "error": str(exc)}
+
+    # ------------------------------------------------------------------
+    # Probing, estimation & downloading
+    # ------------------------------------------------------------------
+    def inspect_url(
+        self,
+        url: str,
+        *,
+        allow_playlist: bool = False,
+        cookies_from_browser: str | None = None,
+        cookies_file: str | None = None,
+        proxy: str | None = None,
+    ) -> dict[str, Any]:
+        info = self._engine.probe(
+            url,
+            allow_playlist=allow_playlist,
+            cookies_from_browser=cookies_from_browser,
+            cookies_file=Path(cookies_file) if cookies_file else None,
+            proxy=proxy or self._config.default_proxy,
+        )
+        return media_info_to_dict(info)
+
+    def estimate_size_dict(
+        self,
+        info: MediaInfo,
+        *,
+        mode: str = "video",
+        quality: str = "best",
+        audio_format: str = "mp3",
+        audio_bitrate: str = "192",
+        compat_mp4: bool = True,
+        clip_spec: str | None = None,
+        allow_playlist: bool = False,
+        playlist_items: str | None = None,
+    ) -> dict[str, Any]:
+        est = estimate_download_size(
+            info,
+            mode=DownloadMode(mode),
+            quality=VideoQuality.parse(quality),
+            audio_format=AudioFormat.parse(audio_format),
+            audio_bitrate=audio_bitrate,
+            compat_mp4=compat_mp4,
+            clip=ClipRange.parse(clip_spec) if clip_spec else None,
+            allow_playlist=allow_playlist,
+            playlist_items=playlist_items,
+        )
+        return asdict(est)
+
+    def build_request(self, payload: dict[str, Any]) -> DownloadRequest:
+        cfg = self._config
+        url = str(payload.get("url") or "").strip()
+        mode = DownloadMode(str(payload.get("mode") or cfg.default_mode))
+        quality = VideoQuality.parse(str(payload.get("quality") or cfg.default_quality))
+        audio_format = AudioFormat.parse(
+            str(payload.get("audio_format") or cfg.default_audio_format)
+        )
+        clip_val = payload.get("clip")
+        clip_obj: ClipRange | None = None
+        if isinstance(clip_val, str) and clip_val.strip():
+            clip_obj = ClipRange.parse(clip_val)
+        elif isinstance(clip_val, dict) and "start" in clip_val and "end" in clip_val:
+            clip_obj = ClipRange(start=float(clip_val["start"]), end=float(clip_val["end"]))
+
+        cookies_file_raw = payload.get("cookies_file")
+        cookies_path = Path(cookies_file_raw).expanduser() if cookies_file_raw else None
+
+        sub_langs = payload.get("subtitle_langs")
+        if isinstance(sub_langs, str):
+            sub_langs = [x.strip() for x in sub_langs.split(",") if x.strip()]
+        if not isinstance(sub_langs, list) or not sub_langs:
+            sub_langs = list(cfg.default_subtitle_langs)
+
+        return DownloadRequest(
+            url=url,
+            mode=mode,
+            quality=quality,
+            audio_format=audio_format,
+            audio_bitrate=str(payload.get("audio_bitrate") or cfg.default_audio_bitrate),
+            compat_mp4=bool(payload.get("compat_mp4", cfg.compat_mp4)),
+            output_dir=Path(str(payload.get("output_dir") or cfg.output_path)).expanduser(),
+            organize_by_platform=bool(
+                payload.get("organize_by_platform", cfg.organize_by_platform)
+            ),
+            filename_template=payload.get("filename_template"),
+            allow_playlist=bool(payload.get("allow_playlist", False)),
+            playlist_items=payload.get("playlist_items"),
+            playlist_subfolder=bool(payload.get("playlist_subfolder", True)),
+            subtitles=bool(payload.get("subtitles", False)),
+            subtitle_langs=sub_langs,
+            embed_thumbnail=bool(payload.get("embed_thumbnail", cfg.embed_thumbnail)),
+            embed_metadata=bool(payload.get("embed_metadata", cfg.embed_metadata)),
+            clip=clip_obj,
+            sponsorblock=payload.get("sponsorblock"),
+            cookies_from_browser=payload.get("cookies_from_browser") or cfg.cookies_from_browser,
+            cookies_file=cookies_path,
+            auto_delete_cookies_file=bool(
+                payload.get("auto_delete_cookies_file", False) if cookies_path else False
+            ),
+            proxy=payload.get("proxy") or cfg.default_proxy,
+            rate_limit=payload.get("rate_limit") or cfg.default_rate_limit,
+            concurrent_fragments=int(payload.get("concurrent_fragments", cfg.concurrent_fragments)),
+            ffmpeg_location=payload.get("ffmpeg_location") or cfg.ffmpeg_location,
+            overwrite=bool(payload.get("overwrite", False)),
+        )
+
+    def download_sync(
+        self,
+        payload: dict[str, Any],
+        *,
+        on_progress: Callable[[ProgressEvent], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
+        req = self.build_request(payload)
+        res = self._engine.download(req, on_progress=on_progress, cancel_event=cancel_event)
+        return download_result_to_dict(res)
+
+    # ------------------------------------------------------------------
+    # Queue operations
+    # ------------------------------------------------------------------
+    def queue_list(self) -> list[dict[str, Any]]:
+        return [queue_item_to_dict(it) for it in self._queue.items()]
+
+    def queue_add(self, payload: dict[str, Any], *, title: str = "") -> dict[str, Any]:
+        req = self.build_request(payload)
+        item = self._queue.add(req.url, req, title=title)
+        return queue_item_to_dict(item)
+
+    def queue_remove(self, item_id: str) -> bool:
+        return self._queue.remove(item_id)
+
+    def queue_move(self, item_id: str, delta: int) -> bool:
+        return self._queue.move_item(item_id, delta)
+
+    def queue_start(self) -> bool:
+        return self._queue.start()
+
+    def queue_stop(self) -> None:
+        self._queue.cancel_current(stop_queue=True)
+
+    def queue_retry_failed(self) -> int:
+        return self._queue.retry_failed()
+
+    def queue_clear_finished(self) -> int:
+        return self._queue.clear_finished()
+
+    def queue_clear_all(self) -> int:
+        return self._queue.clear_all()
+
+    # ------------------------------------------------------------------
+    # History operations
+    # ------------------------------------------------------------------
+    def history_list(
+        self,
+        *,
+        limit: int = 80,
+        search: str | None = None,
+        status: str | None = None,
+    ) -> list[dict[str, Any]]:
+        return [
+            history_entry_to_dict(e)
+            for e in self._history.list_entries(limit=limit, search=search, status=status)
+        ]
+
+    def history_delete(self, entry_id: int) -> bool:
+        return self._history.delete_entry(entry_id)
+
+    def history_clear(self) -> int:
+        return self._history.clear()
+
+    def history_export(self, dest_path: str, *, fmt: str = "json") -> int:
+        return self._history.export_entries(Path(dest_path).expanduser(), fmt=fmt)
+
+    # ------------------------------------------------------------------
+    # Updates
+    # ------------------------------------------------------------------
+    def check_updates(self, *, install_engine: bool = False) -> dict[str, Any]:
+        if install_engine:
+            eng_res = install_update()
+            engine_payload = asdict(eng_res)
+        else:
+            eng_chk = check_for_updates()
+            engine_payload = {
+                "current_version": eng_chk.current_version,
+                "latest_version": eng_chk.latest_version,
+                "update_available": eng_chk.update_available,
+                "error": eng_chk.error,
+            }
+        app_chk = check_for_app_update(self._app_version)
+        return {
+            "engine": engine_payload,
+            "app": asdict(app_chk),
+        }

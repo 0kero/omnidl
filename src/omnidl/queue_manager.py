@@ -175,6 +175,40 @@ class QueueManager:
         self._notify_change()
         return True
 
+    def has_pending_url(self, raw_url: str) -> bool:
+        try:
+            url = normalize_url(raw_url)
+        except Exception:
+            url = raw_url.strip()
+        with self._lock:
+            return any(it.url == url and it.status in ("pending", "running") for it in self._items)
+
+    def move_item(self, item_id: str, delta: int) -> bool:
+        """Move a non-running queue item up (delta < 0) or down (delta > 0)."""
+        if delta == 0:
+            return False
+        with self._lock:
+            idx = next((i for i, it in enumerate(self._items) if it.item_id == item_id), None)
+            if idx is None or self._items[idx].status == "running":
+                return False
+            target = max(0, min(len(self._items) - 1, idx + delta))
+            if target == idx:
+                return False
+            item = self._items.pop(idx)
+            self._items.insert(target, item)
+        self._notify_change()
+        return True
+
+    def clear_all(self) -> int:
+        """Remove all non-running items from the queue."""
+        with self._lock:
+            before = len(self._items)
+            self._items = [it for it in self._items if it.status == "running"]
+            removed = before - len(self._items)
+        if removed:
+            self._notify_change()
+        return removed
+
     def clear_finished(self) -> int:
         with self._lock:
             before = len(self._items)
@@ -253,7 +287,8 @@ class QueueManager:
                         _it.progress_percent = ev.percent
                     _it.progress_message = ev.filename or ev.message or ev.status
                     if self._on_progress is not None:
-                        self._on_progress(_it, ev)
+                        with contextlib.suppress(Exception):
+                            self._on_progress(_it, ev)
 
                 res = self._engine.download(
                     item.request,
@@ -278,7 +313,8 @@ class QueueManager:
                     self._active_cancel = None
 
                 if self._on_item_finished is not None:
-                    self._on_item_finished(item, res)
+                    with contextlib.suppress(Exception):
+                        self._on_item_finished(item, res)
                 self._notify_change()
         finally:
             with self._lock:
@@ -286,9 +322,11 @@ class QueueManager:
                 self._active_cancel = None
             self._notify_change()
             if self._on_queue_idle is not None:
-                self._on_queue_idle()
+                with contextlib.suppress(Exception):
+                    self._on_queue_idle()
 
     def _notify_change(self) -> None:
         self._persist()
         if self._on_change is not None:
-            self._on_change()
+            with contextlib.suppress(Exception):
+                self._on_change()

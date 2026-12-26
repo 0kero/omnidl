@@ -10,7 +10,9 @@ from omnidl.errors import (
     GeoRestrictedError,
     MissingDependencyError,
     NetworkError,
+    OmniDLError,
     RateLimitedError,
+    StorageError,
     UnavailableMediaError,
     UnsupportedSiteError,
     classify_error,
@@ -31,9 +33,18 @@ from omnidl.errors import (
         ("Video unavailable. This video has been removed by the uploader", UnavailableMediaError),
         ("Connection reset by peer / timed out", NetworkError),
         ("Unsupported URL: https://example.com/page", UnsupportedSiteError),
+        ("OSError: [Errno 28] No space left on device", StorageError),
+        ("PermissionError: [Errno 13] Permission denied: 'D:\\out.mp4'", StorageError),
+        ("cookies.txt: No such file or directory", AuthenticationRequiredError),
     ],
 )
 def test_classify_error_categories(raw: str, expected_cls: type[Exception]) -> None:
     err = classify_error(RuntimeError(raw))
     assert isinstance(err, expected_cls)
     assert err.suggestion is not None
+
+
+def test_classify_error_avoids_region_false_positive() -> None:
+    err = classify_error("Unexpected error while processing video 'Best Food in the Region'")
+    assert type(err) is OmniDLError
+    assert err.category == "download_failed"

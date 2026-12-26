@@ -63,6 +63,10 @@ class UnsupportedSiteError(OmniDLError):
     category = "unsupported_site"
 
 
+class StorageError(OmniDLError):
+    category = "storage_error"
+
+
 def classify_error(exc: Exception | str) -> OmniDLError:
     """Translate raw yt-dlp / network / OS errors into structured OmniDL errors."""
     if isinstance(exc, OmniDLError):
@@ -71,6 +75,50 @@ def classify_error(exc: Exception | str) -> OmniDLError:
     raw = str(exc).strip() or exc.__class__.__name__
     lower = raw.lower()
     orig = exc if isinstance(exc, Exception) else None
+
+    if any(
+        token in lower
+        for token in (
+            "no space left on device",
+            "errno 28",
+            "disk full",
+            "not enough space",
+            "insufficient disk space",
+        )
+    ):
+        return StorageError(
+            f"Insufficient disk space in the output folder ({raw}).",
+            category="disk_full",
+            suggestion="Free up disk space or choose a different Save To drive/folder.",
+            original_error=orig,
+        )
+
+    if any(
+        token in lower
+        for token in (
+            "permission denied",
+            "errno 13",
+            "access is denied",
+            "read-only file system",
+            "operation not permitted",
+        )
+    ) and "cookie" not in lower:
+        return StorageError(
+            f"Cannot write to the selected output folder ({raw}).",
+            category="permission_denied",
+            suggestion="Choose a writable folder (e.g. Downloads\\OmniDL) or close apps locking the file.",
+            original_error=orig,
+        )
+
+    if ("cookie" in lower or "cookies.txt" in lower) and any(
+        token in lower for token in ("no such file", "does not exist", "file not found", "cannot find")
+    ):
+        return AuthenticationRequiredError(
+            f"The specified cookies file could not be found ({raw}).",
+            category="cookie_file_missing",
+            suggestion="Re-export cookies.txt or choose a valid cookies file path.",
+            original_error=orig,
+        )
 
     if any(
         token in lower
@@ -144,10 +192,13 @@ def classify_error(exc: Exception | str) -> OmniDLError:
         token in lower
         for token in (
             "geo-restricted",
+            "geo-blocked",
+            "geoblocked",
             "not available in your country",
+            "not available in your region",
             "uploader has not made this video available in your country",
             "blocked in your country",
-            "region",
+            "blocked in your region",
         )
     ):
         return GeoRestrictedError(
@@ -199,12 +250,14 @@ def classify_error(exc: Exception | str) -> OmniDLError:
         for token in (
             "video unavailable",
             "has been removed",
-            "deleted",
-            "does not exist",
+            "has been deleted",
+            "account associated with this video has been terminated",
             "http error 404",
             "http error 410",
-            "account associated with this video has been terminated",
             "no video formats found",
+            "channel does not exist",
+            "page does not exist",
+            "video does not exist",
         )
     ):
         return UnavailableMediaError(

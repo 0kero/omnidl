@@ -40,9 +40,14 @@ def main() -> int:
     _ensure_std_streams()
     _set_windows_app_id()
     try:
+        import logging
+
         from omnidl.ffmpeg_resolver import resolve_and_expose_ffmpeg
+        from omnidl.logging_setup import configure_logging
         from omnidl.updater import activate_engine_overlay
 
+        configure_logging()
+        logging.getLogger("omnidl").info("Launching OmniDL desktop application.")
         activate_engine_overlay()
         resolve_and_expose_ffmpeg(auto_fetch=False)
         from omnidl.gui import launch_gui
@@ -50,7 +55,12 @@ def main() -> int:
         launch_gui()
         return 0
     except Exception:
-        _show_fatal_dialog(f"OmniDL failed to start:\n\n{traceback.format_exc()}")
+        tb = traceback.format_exc()
+        with contextlib.suppress(Exception):
+            import logging
+
+            logging.getLogger("omnidl").critical("Fatal startup error:\n%s", tb)
+        _show_fatal_dialog(f"OmniDL failed to start:\n\n{tb}")
         return 1
 
 
