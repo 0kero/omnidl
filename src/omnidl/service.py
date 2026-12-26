@@ -12,7 +12,7 @@ from .config import UserConfig, load_config, save_config
 from .doctor import run_doctor
 from .engine import DownloadEngine, preflight_storage_check
 from .ffmpeg_resolver import resolve_and_expose_ffmpeg
-from .format_selector import parse_rate_limit
+from .format_selector import normalize_subtitle_langs, parse_rate_limit
 from .history import HistoryEntry, HistoryStore
 from .logging_setup import get_log_file_path
 from .models import (
@@ -40,6 +40,19 @@ from .url_utils import has_playlist_context, suggest_download_mode
 
 def media_info_to_dict(info: MediaInfo) -> dict[str, Any]:
     is_pure_pl, is_vid_in_pl = has_playlist_context(info.url)
+    # Build concise deduplicated subtitle availability summary (manual + native auto first)
+    manual_subs = list(info.manual_subtitles)
+    auto_subs = list(info.auto_subtitles)
+    orig_bases = {c.lower()[:-5] for c in auto_subs if c.lower().endswith("-orig")}
+    native_auto = (
+        [
+            c
+            for c in auto_subs
+            if c.lower().endswith("-orig") or c.lower().split("-", 1)[0] in orig_bases
+        ]
+        if orig_bases
+        else list(auto_subs)
+    )
     return {
         "url": info.url,
         "title": info.title,
@@ -60,6 +73,10 @@ def media_info_to_dict(info: MediaInfo) -> dict[str, Any]:
         "thumbnail_url": info.thumbnail_url,
         "webpage_url": info.webpage_url,
         "video_heights": list(info.video_heights),
+        "manual_subtitles": manual_subs,
+        "auto_subtitles": auto_subs,
+        "native_auto_subtitles": native_auto,
+        "has_subtitles": bool(manual_subs or auto_subs),
         "is_live": info.is_live,
         "extractor": info.extractor,
         "suggested_mode": suggest_download_mode(info.url).value,
@@ -125,7 +142,7 @@ class OmniDLService:
     def __init__(
         self,
         *,
-        app_version: str = "3.0.0",
+        app_version: str = "3.0.1",
         config_path: Path | None = None,
         history_store: HistoryStore | None = None,
         queue_store: QueueStore | None = None,
@@ -185,8 +202,10 @@ class OmniDLService:
         for key, value in patch.items():
             if key not in valid_fields:
                 raise ValueError(f"Unknown setting '{key}'.")
-            if key == "default_subtitle_langs" and isinstance(value, str):
-                value = [x.strip() for x in value.split(",") if x.strip()] or ["en"]
+            if key == "default_subtitle_langs":
+                value = normalize_subtitle_langs(value)
+            elif key == "default_subtitles":
+                value = bool(value)
             elif key == "theme":
                 clean_theme = str(value or "").strip().lower()
                 if clean_theme not in valid_themes:
@@ -340,7 +359,7 @@ class OmniDLService:
             allow_playlist=bool(payload.get("allow_playlist", False)),
             playlist_items=payload.get("playlist_items"),
             playlist_subfolder=bool(payload.get("playlist_subfolder", True)),
-            subtitles=bool(payload.get("subtitles", False)),
+            subtitles=bool(payload.get("subtitles", cfg.default_subtitles)),
             subtitle_langs=sub_langs,
             embed_thumbnail=bool(payload.get("embed_thumbnail", cfg.embed_thumbnail)),
             embed_metadata=bool(payload.get("embed_metadata", cfg.embed_metadata)),

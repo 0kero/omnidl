@@ -145,7 +145,8 @@ class DownloadRequest:
     playlist_items: str | None = None
     playlist_subfolder: bool = True
     subtitles: bool = False
-    subtitle_langs: list[str] = field(default_factory=lambda: ["en", "en-orig", "ar"])
+    subtitle_langs: list[str] = field(default_factory=lambda: ["en", "ar"])
+    write_auto_subtitles: bool = True
     embed_thumbnail: bool = True
     embed_metadata: bool = True
     clip: ClipRange | None = None
@@ -213,6 +214,8 @@ class MediaInfo:
     webpage_url: str | None = None
     video_heights: list[int] = field(default_factory=list)
     formats: list[FormatOption] = field(default_factory=list)
+    manual_subtitles: list[str] = field(default_factory=list)
+    auto_subtitles: list[str] = field(default_factory=list)
     is_live: bool = False
     extractor: str = "unknown"
 

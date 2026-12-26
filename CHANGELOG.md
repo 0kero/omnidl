@@ -2,6 +2,29 @@
 
 All notable changes to **OmniDL** are documented in this file.
 
+## [3.0.1] — 2026-12-26 (Smart Subtitles & Playlist UX Polish)
+### Added
+- **Smart Pre-Download Subtitles Engine (`format_selector.py`, `probe_service.py`, `engine.py`)**:
+  - Automatically inspects available manual and native auto-caption (`-orig`) tracks before downloading, skips unavailable languages cleanly, and sets `subtitlesformat = "vtt/srt/best"` for clean MP4 embedding.
+  - Crash-proof 2-stage subtitle recovery: if YouTube returns `HTTP 429` on auto-translated captions (such as Arabic `tlang=ar`), OmniDL automatically drops the rate-limited translation and embeds native/manual tracks (or downloads the video cleanly) instead of aborting the video download.
+  - Multi-item playlists automatically prefer manual subtitles only to prevent YouTube HTTP 429 rate-limit storms.
+- **Visual Subtitle Language Picker & Per-Video Subtitle Chips (`webui/`)**:
+  - Replaced raw comma-separated language text in Settings with an interactive removable chip tray, quick-add language selector, and validated custom ISO code input.
+  - Added **`Embed Subtitles by Default`** setting (`UserConfig.default_subtitles = False`, off by default).
+  - Download screen now displays clickable subtitle tracks actually available on the inspected video (`Manual` / `Auto` / `Auto-Trans`), pre-selected from your Settings preferences.
+- **Playlist UX Upgrades**:
+  - Prominent **`All` mode summary banner** showing live video count, total duration badge, and 1-click `Choose Range` / `Pick Videos` shortcuts.
+  - 1-click **`Load Full Playlist`** button on Preview when pasting a single video inside a playlist.
+  - Live selection counter (`X / Y`) and clear empty-search feedback (`No videos match "..."` + `Clear search`) inside `Pick Videos`.
+
+### Fixed
+- **Playlist Auto-Detect & Panel Reset**: Pasting a pure playlist/album URL now activates Playlist mode automatically on first inspect; pasting any new single-video link automatically resets and closes Clip & Playlist panels.
+- **Temporary Playlist Search**: Filter queries in `Pick Videos` now clear automatically on mode switch, panel close, new link paste, `Load Videos`, download start, or `Esc` (plus an inline `×` clear button).
+- **Range Bounds Auto-Sync**: Increasing `From` above `To` automatically raises `To`, decreasing `To` below `From` syncs `From`, both clamp to the playlist item count, and `0 selected` in `Pick Videos` warns instead of downloading the entire playlist.
+- **Clip Guard on Playlists & Live Streams**: Automatically disables the `Clip` toggle button whenever Playlist mode or a live stream is active, and prevents accidentally closing Playlist mode on pure playlist URLs.
+
+---
+
 ## [3.0.0] — 2026-12-26 (The Modern Desktop UI & Native Windows App Era)
 ### Added
 - **Modern Edge WebView2 Desktop UI (`src/omnidl/webui/`)**: Complete redesign powered by `pywebview` (Windows 11 Edge WebView2) over `OmniDLService` with zero Electron bloat:

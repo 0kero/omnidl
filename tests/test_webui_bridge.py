@@ -26,6 +26,8 @@ class _StubEngine:
             platform="YouTube",
             duration_seconds=180.0,
             video_heights=[1080, 720],
+            manual_subtitles=["en"],
+            auto_subtitles=["en-orig", "ar"],
             thumbnail_url="https://example.com/sample_thumb.jpg",
             formats=[
                 FormatOption(
@@ -99,12 +101,16 @@ def test_webui_bridge_bootstrap_inspect_estimate_theme_and_queue(
     assert p_res["palette"] == "onyx"
     assert bridge.get_settings()["settings"]["palette"] == "onyx"
 
-    # Inspect + cache hit + size estimation
+    # Inspect + cache hit + size estimation + smart subtitle availability
     url = "https://www.youtube.com/watch?v=SampleVid01"
     insp1 = bridge.inspect_url(url)
     assert insp1["ok"] is True
     assert insp1["from_cache"] is False
     assert insp1["info"]["title"] == "Sample Bridge Video"
+    assert insp1["info"]["manual_subtitles"] == ["en"]
+    assert insp1["info"]["native_auto_subtitles"] == ["en-orig"]
+    assert insp1["info"]["has_subtitles"] is True
+    assert boot["settings"]["default_subtitles"] is False
 
     insp2 = bridge.inspect_url(url)
     assert insp2["ok"] is True
@@ -222,6 +228,7 @@ def test_webui_bridge_cookies_reset_probe_cache_and_settings_validation(
     assert bridge.update_settings({"concurrent_fragments": 99})["ok"] is False
     assert bridge.update_settings({"palette": "neon-rainbow"})["ok"] is False
     assert bridge.update_settings({"theme": "sepia"})["ok"] is False
+    assert bridge.update_settings({"default_subtitle_langs": ["en", "bad lang!"]})["ok"] is False
 
     valid_upd = bridge.update_settings(
         {
@@ -230,11 +237,15 @@ def test_webui_bridge_cookies_reset_probe_cache_and_settings_validation(
             "concurrent_fragments": 6,
             "palette": "sage",
             "theme": "dark",
+            "default_subtitles": True,
+            "default_subtitle_langs": ["en", "ar", "fr"],
         }
     )
     assert valid_upd["ok"] is True
     assert valid_upd["settings"]["default_rate_limit"] == "5M"
     assert valid_upd["settings"]["palette"] == "sage"
+    assert valid_upd["settings"]["default_subtitles"] is True
+    assert valid_upd["settings"]["default_subtitle_langs"] == ["en", "ar", "fr"]
 
     # Bulk queue add reports rejected invalid lines cleanly
     bulk = bridge.queue_add_bulk(
@@ -245,8 +256,9 @@ def test_webui_bridge_cookies_reset_probe_cache_and_settings_validation(
     assert bulk["added_count"] == 2
     assert len(bulk["rejected"]) == 1
 
-    # Reset settings restores defaults cleanly
+    # Reset settings restores defaults cleanly (including default_subtitles=False)
     rst = bridge.reset_settings()
     assert rst["ok"] is True
     assert rst["settings"]["palette"] == "indigo"
+    assert rst["settings"]["default_subtitles"] is False
     assert rst["settings"]["default_rate_limit"] is None

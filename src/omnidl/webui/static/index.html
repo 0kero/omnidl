@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OmniDL v3.0.0</title>
+  <title>OmniDL v3.0.1</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -21,7 +21,7 @@
           </div>
           <div class="brand-text">
             <div class="brand-name">OmniDL</div>
-            <div class="brand-ver" id="brandVersion">v3.0.0</div>
+            <div class="brand-ver" id="brandVersion">v3.0.1</div>
           </div>
           <button id="themeToggleBtn" class="icon-btn" title="Toggle Dark / Light Theme" aria-label="Toggle theme">
             <svg id="themeIconSun" class="hidden" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -135,6 +135,7 @@
             <div class="preview-badges">
               <span id="previewPlatform" class="pill accent">Web</span>
               <span id="previewUploader" class="muted small truncate"></span>
+              <button id="previewLoadPlaylistBtn" type="button" class="mini-btn hidden">Load Full Playlist</button>
             </div>
             <h2 id="previewTitle" class="preview-title" dir="auto">Inspecting...</h2>
             <div id="previewMeta" class="muted small"></div>
@@ -229,6 +230,14 @@
             </div>
           </div>
 
+          <!-- Smart Per-Video Available Subtitles Bar (shown when Embed Subtitles is active after inspect) -->
+          <div id="videoSubsBar" class="subs-smart-bar hidden">
+            <div class="subs-smart-head">
+              <span id="videoSubsStatus" class="small muted">Subtitles on this video:</span>
+            </div>
+            <div id="videoSubsChips" class="subs-chip-list"></div>
+          </div>
+
           <!-- Security Row for cookies.txt (Hidden unless file chosen) -->
           <div id="cookieSecurityRow" class="cookie-banner hidden">
             <div class="cookie-banner-left">
@@ -287,6 +296,20 @@
               </div>
             </div>
 
+            <div id="plAllBox" class="pl-all-summary">
+              <div class="pl-all-text">
+                <div class="pl-all-headline">
+                  <span id="plAllSummaryText" class="pl-all-title">All playlist videos selected</span>
+                  <span id="plAllDurBadge" class="pill accent hidden"></span>
+                </div>
+                <div class="pl-all-sub">Ready to download the full playlist — or narrow it down with Range or Pick Videos.</div>
+              </div>
+              <div class="pl-all-shortcuts">
+                <button type="button" class="btn secondary small-btn" data-pl-jump="range">Choose Range</button>
+                <button type="button" class="btn accent-outline small-btn" data-pl-jump="pick">Pick Videos</button>
+              </div>
+            </div>
+
             <div id="plRangeBox" class="pl-range-row hidden">
               <span class="muted small">From #</span>
               <input id="plFromInput" type="number" min="1" value="1" class="num-input" />
@@ -297,9 +320,13 @@
 
             <div id="plPickBox" class="pl-pick-box hidden">
               <div class="pl-pick-toolbar">
-                <input id="plSearchInput" type="text" placeholder="Filter playlist videos..." class="compact-input flex-1" />
-                <button id="plSelectAllBtn" class="mini-btn">Select All</button>
-                <button id="plSelectNoneBtn" class="mini-btn">Clear</button>
+                <div class="search-input-wrap flex-1">
+                  <input id="plSearchInput" type="text" placeholder="Filter videos by title or # (Esc to clear)..." class="search-inner-input" />
+                  <button id="plSearchClearBtn" type="button" class="clear-x hidden" title="Clear search" aria-label="Clear search">&times;</button>
+                </div>
+                <span id="plPickCountBadge" class="badge">0 / 0</span>
+                <button id="plSelectAllBtn" type="button" class="mini-btn">Select All</button>
+                <button id="plSelectNoneBtn" type="button" class="mini-btn">None</button>
               </div>
               <div id="plEntriesList" class="pl-entries-list">
                 <div class="muted small">Click "Load Videos" or Inspect a playlist link to pick individual items.</div>
@@ -526,18 +553,48 @@
               <div class="setting-name">Embed Metadata &amp; Cover Art (Audio)</div>
               <input id="setEmbedMeta" type="checkbox" />
             </label>
+            <label class="setting-row pointer">
+              <div>
+                <div class="setting-name">Embed Subtitles by Default</div>
+                <div class="setting-desc">Off by default — automatically matches available tracks only</div>
+              </div>
+              <input id="setDefaultSubs" type="checkbox" />
+            </label>
           </div>
 
           <div class="card settings-card span-2-settings">
             <h3 class="card-section-title">Network, Subtitles &amp; Updates</h3>
-            <div class="settings-two-col">
+            <div class="sub-lang-picker-block">
               <div class="setting-row">
                 <div>
-                  <div class="setting-name">Subtitle Languages</div>
-                  <div class="setting-desc">Comma-separated codes (e.g. en, en-orig, ar)</div>
+                  <div class="setting-name">Preferred Subtitle Languages</div>
+                  <div class="setting-desc">OmniDL checks available tracks before downloading and skips unavailable languages safely</div>
                 </div>
-                <input id="setSubLangs" type="text" class="compact-input mono w-160" />
+                <div class="sub-lang-add-controls">
+                  <select id="setSubLangQuickSelect" class="compact-select" aria-label="Add subtitle language">
+                    <option value="">+ Quick Add Language...</option>
+                    <option value="en">English (en)</option>
+                    <option value="ar">Arabic (ar)</option>
+                    <option value="fr">French (fr)</option>
+                    <option value="es">Spanish (es)</option>
+                    <option value="de">German (de)</option>
+                    <option value="tr">Turkish (tr)</option>
+                    <option value="it">Italian (it)</option>
+                    <option value="pt">Portuguese (pt)</option>
+                    <option value="ru">Russian (ru)</option>
+                    <option value="ja">Japanese (ja)</option>
+                    <option value="ko">Korean (ko)</option>
+                    <option value="zh">Chinese (zh)</option>
+                    <option value="hi">Hindi (hi)</option>
+                    <option value="nl">Dutch (nl)</option>
+                  </select>
+                  <input id="setSubLangCustomInput" type="text" placeholder="Code (e.g. pt-BR)" class="compact-input mono sub-code-input" />
+                  <button id="setSubLangAddBtn" type="button" class="mini-btn">+ Add</button>
+                </div>
               </div>
+              <div id="setSubLangChips" class="lang-chip-tray"></div>
+            </div>
+            <div class="settings-two-col">
               <div class="setting-row">
                 <div>
                   <div class="setting-name">Concurrent Fragments</div>

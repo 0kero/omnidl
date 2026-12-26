@@ -506,3 +506,124 @@ def test_engine_batch_deletes_cookies_only_after_all_items(
     assert summary.succeeded == 2
     assert cookie_existed_during_download == [True, True]
     assert not cookies_file.exists()
+
+
+def test_smart_subtitles_recovers_from_arabic_auto_translation_429(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When YouTube rate-limits auto-translated 'ar' captions (429), engine retries with safe 'en' and succeeds."""
+    saved_file = tmp_path / "sample_subbed.mp4"
+    download_attempts: list[dict[str, Any]] = []
+
+    def _behavior(opts: dict[str, Any], _url: str, download: bool) -> dict[str, Any]:
+        if not download:
+            return {
+                "title": "Sample Tech Talk",
+                "subtitles": {"en": [{"ext": "vtt"}]},
+                "automatic_captions": {"en-orig": [{"ext": "vtt"}], "ar": [{"ext": "vtt"}]},
+            }
+        download_attempts.append(
+            {
+                "writesubtitles": opts.get("writesubtitles"),
+                "writeautomaticsub": opts.get("writeautomaticsub"),
+                "subtitleslangs": opts.get("subtitleslangs"),
+            }
+        )
+        if "ar" in (opts.get("subtitleslangs") or []):
+            raise RuntimeError(
+                "ERROR: Unable to download video subtitles for 'ar': HTTP Error 429: Too Many Requests"
+            )
+        saved_file.write_bytes(b"mp4-with-en-subs")
+        return {
+            "title": "Sample Tech Talk",
+            "extractor_key": "Youtube",
+            "requested_downloads": [{"filepath": str(saved_file)}],
+        }
+
+    _FakeYDL.behavior = staticmethod(_behavior)
+    engine = DownloadEngine(auto_fetch_ffmpeg=False, record_history=False)
+    monkeypatch.setattr(engine, "_import_ytdlp", lambda: _FakeYtDlpModule)
+
+    req = DownloadRequest(
+        url="https://www.youtube.com/watch?v=SampleVid01",
+        mode=DownloadMode.VIDEO,
+        subtitles=True,
+        subtitle_langs=["en", "ar"],
+        output_dir=tmp_path,
+    )
+    res = engine.download(req)
+
+    assert res.success is True
+    assert res.output_files == [saved_file]
+    assert len(download_attempts) == 2
+    assert download_attempts[0]["subtitleslangs"] == ["en", "ar"]
+    assert download_attempts[1]["subtitleslangs"] == ["en"]
+    assert download_attempts[1]["writeautomaticsub"] is False
+
+
+def test_smart_subtitles_skips_when_video_has_no_subtitles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    saved_file = tmp_path / "sample_nosubs.mp4"
+    dl_opts_seen: list[dict[str, Any]] = []
+
+    def _behavior(opts: dict[str, Any], _url: str, download: bool) -> dict[str, Any]:
+        if not download:
+            return {"title": "Silent Reel", "subtitles": {}, "automatic_captions": {}}
+        dl_opts_seen.append(dict(opts))
+        saved_file.write_bytes(b"mp4")
+        return {
+            "title": "Silent Reel",
+            "extractor_key": "Generic",
+            "requested_downloads": [{"filepath": str(saved_file)}],
+        }
+
+    _FakeYDL.behavior = staticmethod(_behavior)
+    engine = DownloadEngine(auto_fetch_ffmpeg=False, record_history=False)
+    monkeypatch.setattr(engine, "_import_ytdlp", lambda: _FakeYtDlpModule)
+
+    req = DownloadRequest(
+        url="https://example.com/SampleVid02",
+        mode=DownloadMode.VIDEO,
+        subtitles=True,
+        subtitle_langs=["en", "ar"],
+        output_dir=tmp_path,
+    )
+    res = engine.download(req)
+    assert res.success is True
+    assert len(dl_opts_seen) == 1
+    assert not dl_opts_seen[0].get("writesubtitles")
+
+
+def test_playlist_subtitles_uses_manual_only_to_prevent_429_storm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    saved = tmp_path / "01 - Sample Lesson.mp4"
+    dl_opts_seen: list[dict[str, Any]] = []
+
+    def _behavior(opts: dict[str, Any], _url: str, _download: bool) -> dict[str, Any]:
+        dl_opts_seen.append(dict(opts))
+        saved.write_bytes(b"mp4")
+        return {
+            "_type": "playlist",
+            "title": "Sample Course",
+            "entries": [{"title": "Sample Lesson", "requested_downloads": [{"filepath": str(saved)}]}],
+        }
+
+    _FakeYDL.behavior = staticmethod(_behavior)
+    engine = DownloadEngine(auto_fetch_ffmpeg=False, record_history=False)
+    monkeypatch.setattr(engine, "_import_ytdlp", lambda: _FakeYtDlpModule)
+
+    req = DownloadRequest(
+        url="https://www.youtube.com/playlist?list=PLSampleList123",
+        mode=DownloadMode.VIDEO,
+        allow_playlist=True,
+        subtitles=True,
+        subtitle_langs=["en", "ar"],
+        output_dir=tmp_path,
+    )
+    res = engine.download(req)
+    assert res.success is True
+    assert len(dl_opts_seen) == 1
+    assert dl_opts_seen[0]["writesubtitles"] is True
+    assert dl_opts_seen[0]["writeautomaticsub"] is False

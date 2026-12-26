@@ -172,7 +172,7 @@ def _add_common_download_flags(parser: argparse.ArgumentParser, cfg: UserConfig)
     enh_group.add_argument(
         "--sub-langs",
         default=",".join(cfg.default_subtitle_langs),
-        help="Comma-separated subtitle language codes (default: en,en-orig,ar).",
+        help=f"Comma-separated subtitle language codes (default: {','.join(cfg.default_subtitle_langs)}).",
     )
     enh_group.add_argument(
         "--clip",

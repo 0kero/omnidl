@@ -150,6 +150,19 @@ def info_dict_to_media_info(url: str, info: dict[str, Any]) -> MediaInfo:
         else None
     )
 
+    raw_manual_subs = info.get("subtitles") or {}
+    manual_subs = sorted(
+        str(k)
+        for k in (raw_manual_subs.keys() if isinstance(raw_manual_subs, dict) else [])
+        if str(k).lower() != "live_chat"
+    )
+    raw_auto_subs = info.get("automatic_captions") or {}
+    auto_subs = sorted(
+        str(k)
+        for k in (raw_auto_subs.keys() if isinstance(raw_auto_subs, dict) else [])
+        if str(k).lower() != "live_chat"
+    )
+
     return MediaInfo(
         url=url,
         title=str(info.get("title") or "Untitled"),
@@ -163,6 +176,8 @@ def info_dict_to_media_info(url: str, info: dict[str, Any]) -> MediaInfo:
         webpage_url=info.get("webpage_url") or url,
         video_heights=sorted(heights, reverse=True),
         formats=formats_out,
+        manual_subtitles=manual_subs,
+        auto_subtitles=auto_subs,
         is_live=bool(info.get("is_live")),
         extractor=str(info.get("extractor_key") or info.get("extractor") or "yt-dlp"),
     )
@@ -256,6 +271,8 @@ def probe_media(
                         media.formats = sample_media.formats
                         media.video_heights = sample_media.video_heights
                         media.sample_duration_seconds = sample_media.duration_seconds
+                        media.manual_subtitles = sample_media.manual_subtitles
+                        media.auto_subtitles = sample_media.auto_subtitles
                 except Exception:
                     pass
         return media

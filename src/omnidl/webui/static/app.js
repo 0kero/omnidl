@@ -3,6 +3,60 @@
 (() => {
   "use strict";
 
+  const LANG_NAMES = {
+    en: "English",
+    ar: "Arabic",
+    fr: "French",
+    es: "Spanish",
+    de: "German",
+    tr: "Turkish",
+    it: "Italian",
+    pt: "Portuguese",
+    ru: "Russian",
+    ja: "Japanese",
+    ko: "Korean",
+    zh: "Chinese",
+    hi: "Hindi",
+    nl: "Dutch",
+    pl: "Polish",
+    uk: "Ukrainian",
+    id: "Indonesian",
+    sv: "Swedish",
+  };
+
+  function formatLangLabel(code) {
+    const clean = String(code || "").trim();
+    const base = clean.toLowerCase().split("-")[0];
+    const name = LANG_NAMES[base];
+    return name ? `${name} (${clean})` : clean.toUpperCase();
+  }
+
+  function isPurePlaylistUrl(rawUrl) {
+    try {
+      const cleaned = rawUrl.includes("://") ? rawUrl.trim() : `https://${rawUrl.trim()}`;
+      const u = new URL(cleaned);
+      const host = u.hostname.toLowerCase();
+      const path = u.pathname.toLowerCase().replace(/\/+$/, "");
+      const hasList = Boolean(u.searchParams.get("list"));
+      if (host.includes("youtube.com") || host.includes("youtu.be")) {
+        if (path.endsWith("/playlist") && hasList) return true;
+        if (/^\/(@[^/]+|channel\/[^/]+|c\/[^/]+|user\/[^/]+)\/(videos|shorts|streams)$/.test(path)) {
+          return true;
+        }
+      }
+      if (host.includes("soundcloud.com") && path.includes("/sets/")) return true;
+      if (host.includes("vimeo.com") && (path.includes("/album/") || path.includes("/showcase/"))) {
+        return true;
+      }
+      if (host.includes("spotify.com") && (path.includes("/playlist/") || path.includes("/album/"))) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  }
+
   const state = {
     theme: "dark",
     palette: "indigo",
@@ -17,6 +71,8 @@
     selectedPlaylistIndices: new Set(),
     clipEnabled: false,
     clipDuration: 600,
+    preferredSubLangs: ["en", "ar"],
+    videoSelectedSubLangs: null,
     lastInfo: null,
     lastInspectUrl: "",
     inspectSeq: 0,
@@ -183,7 +239,190 @@
     $("bitrateRow").classList.toggle("hidden", state.mode === "video");
     $("compatWrap").classList.toggle("hidden", state.mode !== "video");
     $("subsWrap").classList.toggle("hidden", state.mode !== "video");
+    renderVideoSubtitlesBar();
     refreshSizeEstimate();
+  }
+
+  // ------------------------------------------------------------------
+  // Smart Subtitle Language Picker (Settings) & Per-Video Subtitles Bar
+  // ------------------------------------------------------------------
+  function renderSettingsSubLangChips() {
+    const tray = $("setSubLangChips");
+    if (!tray) return;
+    if (!state.preferredSubLangs.length) {
+      state.preferredSubLangs = ["en"];
+    }
+    tray.innerHTML = state.preferredSubLangs
+      .map(
+        (code) => `
+        <span class="lang-tag">
+          <span>${escapeHtml(formatLangLabel(code))}</span>
+          <button type="button" class="lang-tag-remove" data-rm-sublang="${escapeHtml(code)}" title="Remove ${escapeHtml(code)}">&times;</button>
+        </span>
+      `
+      )
+      .join("");
+    tray.querySelectorAll("[data-rm-sublang]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (state.preferredSubLangs.length <= 1) {
+          showToast("Keep at least one preferred subtitle language", "warn");
+          return;
+        }
+        const rm = btn.dataset.rmSublang;
+        state.preferredSubLangs = state.preferredSubLangs.filter((c) => c !== rm);
+        renderSettingsSubLangChips();
+      });
+    });
+  }
+
+  function addPreferredSubLang(rawCode) {
+    const code = String(rawCode || "").trim().toLowerCase();
+    if (!code) return false;
+    if (!/^[a-z]{2,3}(-[a-z0-9]{2,8})*$/.test(code)) {
+      showToast(`Invalid language code "${code}" (use e.g. en, ar, fr, pt-BR)`, "err");
+      return false;
+    }
+    if (state.preferredSubLangs.includes(code)) {
+      showToast(`${formatLangLabel(code)} is already added`, "info");
+      return false;
+    }
+    state.preferredSubLangs.push(code);
+    renderSettingsSubLangChips();
+    return true;
+  }
+
+  function getAvailableTracksForVideo(info) {
+    if (!info) return [];
+    const manual = Array.isArray(info.manual_subtitles) ? info.manual_subtitles : [];
+    const nativeAuto = Array.isArray(info.native_auto_subtitles) ? info.native_auto_subtitles : [];
+    const allAuto = Array.isArray(info.auto_subtitles) ? info.auto_subtitles : [];
+    const tracks = [];
+    const seen = new Set();
+
+    const addTrack = (code, kind) => {
+      const key = String(code).toLowerCase();
+      if (!key || key === "live_chat" || seen.has(key)) return;
+      seen.add(key);
+      tracks.push({ code, kind });
+    };
+
+    // 1. All human/manual subtitles first
+    for (const c of manual) addTrack(c, "manual");
+    // 2. Native original-language auto-captions
+    for (const c of nativeAuto) addTrack(c, "auto");
+    // 3. Any user-preferred languages that exist only as auto-translations
+    for (const pref of state.preferredSubLangs) {
+      const hit = allAuto.find(
+        (c) => c.toLowerCase() === pref || c.toLowerCase().startsWith(`${pref}-`)
+      );
+      if (hit) addTrack(hit, "auto-tr");
+    }
+    return tracks.slice(0, 14);
+  }
+
+  function matchPreferredAgainstVideo(info) {
+    const tracks = getAvailableTracksForVideo(info);
+    if (!tracks.length) return [];
+    const selected = [];
+    for (const pref of state.preferredSubLangs) {
+      const p = pref.toLowerCase();
+      // Prefer manual -> native auto -> auto-translated
+      const hit =
+        tracks.find((t) => t.kind === "manual" && (t.code.toLowerCase() === p || t.code.toLowerCase().startsWith(`${p}-`))) ||
+        tracks.find((t) => t.kind === "auto" && (t.code.toLowerCase() === p || t.code.toLowerCase() === `${p}-orig` || t.code.toLowerCase().startsWith(`${p}-`))) ||
+        tracks.find((t) => t.code.toLowerCase() === p || t.code.toLowerCase().startsWith(`${p}-`));
+      if (hit && !selected.includes(hit.code)) {
+        selected.push(hit.code);
+      }
+    }
+    return selected;
+  }
+
+  function renderVideoSubtitlesBar() {
+    const bar = $("videoSubsBar");
+    const statusEl = $("videoSubsStatus");
+    const chipsEl = $("videoSubsChips");
+    if (!bar) return;
+
+    const show = state.mode === "video" && $("subsChk").checked && Boolean(state.lastInfo);
+    bar.classList.toggle("hidden", !show);
+    if (!show) return;
+
+    const tracks = getAvailableTracksForVideo(state.lastInfo);
+    if (!tracks.length) {
+      statusEl.textContent = "No subtitles available on this video — video will download cleanly without subtitles.";
+      chipsEl.innerHTML = "";
+      return;
+    }
+
+    if (state.videoSelectedSubLangs === null) {
+      state.videoSelectedSubLangs = new Set(matchPreferredAgainstVideo(state.lastInfo));
+    }
+
+    const activeCount = state.videoSelectedSubLangs.size;
+    statusEl.textContent =
+      activeCount > 0
+        ? `Available subtitles on this video (${activeCount} selected):`
+        : "Available subtitles on this video (none of your preferred languages matched — click any to include):";
+
+    const kindLabel = { manual: "Manual", auto: "Auto", "auto-tr": "Auto-Trans" };
+    chipsEl.innerHTML = tracks
+      .map((t) => {
+        const active = state.videoSelectedSubLangs.has(t.code) ? "active" : "";
+        return `
+          <button type="button" class="sub-track-chip ${active}" data-vsub="${escapeHtml(t.code)}">
+            <span>${escapeHtml(formatLangLabel(t.code))}</span>
+            <span class="sub-track-kind">${kindLabel[t.kind] || ""}</span>
+          </button>
+        `;
+      })
+      .join("");
+
+    chipsEl.querySelectorAll("[data-vsub]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const code = btn.dataset.vsub;
+        if (state.videoSelectedSubLangs.has(code)) state.videoSelectedSubLangs.delete(code);
+        else state.videoSelectedSubLangs.add(code);
+        renderVideoSubtitlesBar();
+      });
+    });
+  }
+
+  function handleNewUrl(rawUrl) {
+    const url = String(rawUrl || "").trim();
+    if (!url) return;
+
+    // Close Clip & Playlist panels and clear stale per-video state for every newly pasted link
+    if (state.clipEnabled) {
+      state.clipEnabled = false;
+      $("toggleClipBtn").classList.remove("active");
+      $("clipPanel").classList.add("hidden");
+    }
+    state.playlistEntries = [];
+    state.selectedPlaylistIndices.clear();
+    clearPlaylistSearch();
+    state.playlistMode = "all";
+    document.querySelectorAll("[data-pl-mode]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.plMode === "all");
+    });
+    $("plAllBox").classList.remove("hidden");
+    $("plRangeBox").classList.add("hidden");
+    $("plPickBox").classList.add("hidden");
+    $("plEntriesList").innerHTML = '<div class="muted small">Click "Load Videos" or Inspect a playlist link.</div>';
+    if ($("plPickCountBadge")) $("plPickCountBadge").textContent = "0 / 0";
+    updatePlaylistAllSummary();
+    state.videoSelectedSubLangs = null;
+    $("videoSubsBar").classList.add("hidden");
+    $("previewLoadPlaylistBtn").classList.add("hidden");
+
+    // Auto-enable Playlist immediately if the pasted URL is a pure playlist/album/channel
+    const purePl = isPurePlaylistUrl(url);
+    state.playlistEnabled = purePl;
+    $("togglePlaylistBtn").classList.toggle("active", purePl);
+    $("playlistPanel").classList.toggle("hidden", !purePl);
+    updateClipAvailability();
+
+    runInspect(url);
   }
 
   function setQuality(q) {
@@ -232,13 +471,137 @@
     refreshSizeEstimate();
   }
 
+  function clearPlaylistSearch() {
+    if ($("plSearchInput")) $("plSearchInput").value = "";
+    if ($("plSearchClearBtn")) $("plSearchClearBtn").classList.add("hidden");
+  }
+
+  function setPlaylistMode(mode) {
+    state.playlistMode = mode;
+    document.querySelectorAll("[data-pl-mode]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.plMode === mode);
+    });
+    $("plAllBox").classList.toggle("hidden", mode !== "all");
+    $("plRangeBox").classList.toggle("hidden", mode !== "range");
+    $("plPickBox").classList.toggle("hidden", mode !== "pick");
+    if (mode !== "pick") {
+      clearPlaylistSearch();
+    } else {
+      renderPlaylistEntries();
+    }
+    refreshSizeEstimate();
+  }
+
+  function updatePlaylistAllSummary() {
+    const el = $("plAllSummaryText");
+    const durBadge = $("plAllDurBadge");
+    if (!el) return;
+    const count = state.playlistEntries.length || (state.lastInfo && state.lastInfo.playlist_count) || 0;
+    if (count > 0) {
+      const totalSec = state.playlistEntries.reduce(
+        (acc, e) => acc + (e.duration_seconds ? Number(e.duration_seconds) : 0),
+        0
+      );
+      el.textContent = `All ${count} videos selected`;
+      if (durBadge) {
+        if (totalSec > 0) {
+          durBadge.textContent = `${fmtDuration(totalSec)} total`;
+          durBadge.classList.remove("hidden");
+        } else {
+          durBadge.classList.add("hidden");
+        }
+      }
+    } else {
+      el.textContent = "All playlist videos selected";
+      if (durBadge) durBadge.classList.add("hidden");
+    }
+  }
+
+  function syncPlaylistRange(changed = "from", commit = false) {
+    const maxCount =
+      state.playlistEntries.length || (state.lastInfo && state.lastInfo.playlist_count) || 0;
+    const fromEl = $("plFromInput");
+    const toEl = $("plToInput");
+    if (!fromEl || !toEl) return;
+
+    if (maxCount > 0) {
+      fromEl.max = String(maxCount);
+      toEl.max = String(maxCount);
+    }
+
+    const rawFrom = parseInt(fromEl.value, 10);
+    const rawTo = parseInt(toEl.value, 10);
+
+    // Allow temporary blank while typing unless committing (change/blur)
+    if (!commit && (Number.isNaN(rawFrom) || Number.isNaN(rawTo))) {
+      return;
+    }
+
+    let f = Number.isNaN(rawFrom) ? 1 : Math.max(1, rawFrom);
+    let t = Number.isNaN(rawTo) ? f : Math.max(1, rawTo);
+
+    if (maxCount > 0) {
+      f = Math.min(f, maxCount);
+      t = Math.min(t, maxCount);
+    }
+
+    if (changed === "from") {
+      if (f > t) t = f;
+    } else if (changed === "to") {
+      // On commit (blur/spinner/enter) or whenever To drops below From after finishing edit
+      if (commit && t < f) f = t;
+      else if (!commit && t < f && String(toEl.value).length >= String(f).length) f = t;
+    } else if (f > t) {
+      t = f;
+    }
+
+    fromEl.value = String(f);
+    toEl.value = String(t);
+
+    const selectedCount = Math.max(1, t - f + 1);
+    const plural = selectedCount === 1 ? "video" : "videos";
+    $("plRangeHint").textContent = maxCount > 0
+      ? `${selectedCount} ${plural} selected (of ${maxCount})`
+      : `${selectedCount} ${plural} selected`;
+    refreshSizeEstimate();
+  }
+
+  function updateClipAvailability() {
+    const clipBtn = $("toggleClipBtn");
+    if (!clipBtn) return;
+    const url = ($("urlInput") && $("urlInput").value.trim()) || "";
+    const isPlaylist =
+      state.playlistEnabled ||
+      Boolean(state.lastInfo && state.lastInfo.is_playlist) ||
+      isPurePlaylistUrl(url);
+    const isLive = Boolean(state.lastInfo && state.lastInfo.is_live);
+    const shouldDisable = isPlaylist || isLive;
+
+    clipBtn.disabled = shouldDisable;
+    if (isPlaylist) {
+      clipBtn.title = "Clipping is only available for a single video or audio item";
+    } else if (isLive) {
+      clipBtn.title = "Clipping is not available for live streams";
+    } else {
+      clipBtn.title = "Download a specific time section";
+    }
+
+    if (shouldDisable && state.clipEnabled) {
+      state.clipEnabled = false;
+      clipBtn.classList.remove("active");
+      $("clipPanel").classList.add("hidden");
+    }
+  }
+
   function setPlaylistEnabled(enabled, autoProbe = true) {
     state.playlistEnabled = Boolean(enabled);
     $("togglePlaylistBtn").classList.toggle("active", state.playlistEnabled);
     $("playlistPanel").classList.toggle("hidden", !state.playlistEnabled);
-    if (state.playlistEnabled && state.clipEnabled) {
-      setClipEnabled(false);
+    if (!state.playlistEnabled) {
+      clearPlaylistSearch();
     }
+    updateClipAvailability();
+    updatePlaylistAllSummary();
     const url = $("urlInput").value.trim();
     if (autoProbe && url && url.includes(".") && !state.downloading) {
       runInspect(url);
@@ -248,6 +611,9 @@
   }
 
   function setClipEnabled(enabled) {
+    if (enabled && $("toggleClipBtn") && $("toggleClipBtn").disabled) {
+      return;
+    }
     state.clipEnabled = Boolean(enabled);
     $("toggleClipBtn").classList.toggle("active", state.clipEnabled);
     $("clipPanel").classList.toggle("hidden", !state.clipEnabled);
@@ -288,15 +654,38 @@
   }
 
   function renderPlaylistEntries() {
-    const q = ($("plSearchInput").value || "").trim().toLowerCase();
+    const rawQ = $("plSearchInput").value || "";
+    const q = rawQ.trim().toLowerCase();
+    $("plSearchClearBtn").classList.toggle("hidden", !rawQ.length);
+    const total = state.playlistEntries.length;
+    if ($("plPickCountBadge")) {
+      $("plPickCountBadge").textContent = `${state.selectedPlaylistIndices.size} / ${total}`;
+    }
     const list = $("plEntriesList");
-    if (!state.playlistEntries.length) {
+    if (!total) {
       list.innerHTML = '<div class="muted small">Click "Load Videos" or Inspect a playlist link.</div>';
       return;
     }
     const filtered = state.playlistEntries.filter(
       (e) => !q || e.title.toLowerCase().includes(q) || String(e.index) === q
     );
+    if (!filtered.length) {
+      list.innerHTML = `
+        <div class="pl-empty-match">
+          <span dir="auto">No videos match "${escapeHtml(rawQ.trim())}"</span>
+          <button type="button" class="mini-btn" id="plEmptyClearSearchBtn">Clear search</button>
+        </div>
+      `;
+      const btn = $("plEmptyClearSearchBtn");
+      if (btn) {
+        btn.addEventListener("click", () => {
+          clearPlaylistSearch();
+          renderPlaylistEntries();
+          $("plSearchInput").focus();
+        });
+      }
+      return;
+    }
     list.innerHTML = filtered
       .map((e) => {
         const checked = state.selectedPlaylistIndices.has(e.index) ? "checked" : "";
@@ -314,6 +703,9 @@
         const idx = Number(cb.dataset.plIdx);
         if (cb.checked) state.selectedPlaylistIndices.add(idx);
         else state.selectedPlaylistIndices.delete(idx);
+        if ($("plPickCountBadge")) {
+          $("plPickCountBadge").textContent = `${state.selectedPlaylistIndices.size} / ${state.playlistEntries.length}`;
+        }
         refreshSizeEstimate();
       });
     });
@@ -385,7 +777,13 @@
 
     const heights = (info.video_heights || []).slice(0, 6).map((h) => `${h}p`).join(", ");
     const plText = info.is_playlist && info.playlist_count ? ` • Playlist (${info.playlist_count} items)` : "";
-    $("previewMeta").textContent = `Resolutions: ${heights || "Standard"}${plText}`;
+    const manualCount = (info.manual_subtitles || []).length;
+    const subNote = manualCount
+      ? ` • ${manualCount} Sub${manualCount > 1 ? "s" : ""}`
+      : info.has_subtitles
+        ? " • Auto Captions"
+        : "";
+    $("previewMeta").textContent = `Resolutions: ${heights || "Standard"}${plText}${subNote}`;
 
     // Auto-switch Video vs Audio based on platform on fresh URL
     if (!res.from_cache && info.suggested_mode) {
@@ -403,16 +801,33 @@
       if (state.clipEnabled) syncClipUI();
     }
 
-    if (info.is_playlist && Array.isArray(info.playlist_entries) && info.playlist_entries.length) {
-      state.playlistEntries = info.playlist_entries;
-      state.selectedPlaylistIndices = new Set(info.playlist_entries.map((e) => e.index));
-      $("plToInput").max = String(info.playlist_entries.length);
-      $("plToInput").value = String(Math.min(5, info.playlist_entries.length));
-      $("plRangeHint").textContent = `of ${info.playlist_entries.length} videos`;
-      renderPlaylistEntries();
-    } else if (info.is_pure_playlist_url && !state.playlistEnabled) {
-      setPlaylistEnabled(true, false);
+    // Auto-open Playlist panel whenever the inspected link resolves to a playlist
+    if (info.is_playlist) {
+      state.playlistEnabled = true;
+      $("togglePlaylistBtn").classList.add("active");
+      $("playlistPanel").classList.remove("hidden");
+      $("previewLoadPlaylistBtn").classList.add("hidden");
+      if (Array.isArray(info.playlist_entries) && info.playlist_entries.length) {
+        state.playlistEntries = info.playlist_entries;
+        state.selectedPlaylistIndices = new Set(info.playlist_entries.map((e) => e.index));
+        $("plFromInput").max = String(info.playlist_entries.length);
+        $("plToInput").max = String(info.playlist_entries.length);
+        $("plFromInput").value = "1";
+        $("plToInput").value = String(Math.min(5, info.playlist_entries.length));
+        syncPlaylistRange("from", true);
+        renderPlaylistEntries();
+      }
+      updatePlaylistAllSummary();
+    } else if (info.is_video_in_playlist_url && !state.playlistEnabled) {
+      $("previewLoadPlaylistBtn").classList.remove("hidden");
+    } else {
+      $("previewLoadPlaylistBtn").classList.add("hidden");
     }
+
+    // Refresh Clip availability & per-video smart subtitles bar
+    updateClipAvailability();
+    state.videoSelectedSubLangs = null;
+    renderVideoSubtitlesBar();
 
     if (!res.from_cache) {
       appendLog(`[Inspect] ${info.platform} — ${info.title}`);
@@ -423,6 +838,16 @@
   async function refreshSizeEstimate() {
     const url = $("urlInput").value.trim();
     if (!url || !state.lastInfo || !api()) return;
+    if (
+      state.playlistEnabled &&
+      state.playlistMode === "pick" &&
+      state.playlistEntries.length > 0 &&
+      state.selectedPlaylistIndices.size === 0
+    ) {
+      $("sizeValue").textContent = "0 selected";
+      $("sizeDetail").textContent = "Pick at least 1 video";
+      return;
+    }
     const res = await api().estimate_size(
       url,
       state.playlistEnabled,
@@ -445,6 +870,16 @@
     const cookieChoice = $("cookiesSelect").value;
     const cookiesBrowser = !["none", "file"].includes(cookieChoice) ? cookieChoice : null;
     const cookiesFile = cookieChoice === "file" ? state.cookiesFile : null;
+    const subsChecked = $("subsChk").checked;
+    let effectiveSubs = subsChecked;
+    let chosenSubLangs = state.preferredSubLangs;
+    if (subsChecked && state.videoSelectedSubLangs !== null) {
+      if (state.videoSelectedSubLangs.size > 0) {
+        chosenSubLangs = [...state.videoSelectedSubLangs];
+      } else {
+        effectiveSubs = false;
+      }
+    }
     return {
       url,
       mode: state.mode,
@@ -452,7 +887,8 @@
       audio_format: state.audioFormat,
       audio_bitrate: state.audioBitrate,
       compat_mp4: $("compatChk").checked,
-      subtitles: $("subsChk").checked,
+      subtitles: effectiveSubs,
+      subtitle_langs: chosenSubLangs,
       organize_by_platform: $("byPlatformChk").checked,
       output_dir: $("saveToInput").value.trim(),
       allow_playlist: state.playlistEnabled,
@@ -595,7 +1031,7 @@
         $("urlInput").value = btn.dataset.hreuse;
         $("clearUrlBtn").classList.remove("hidden");
         switchTab("download");
-        runInspect(btn.dataset.hreuse);
+        handleNewUrl(btn.dataset.hreuse);
       });
     });
     container.querySelectorAll("[data-hdel]").forEach((btn) => {
@@ -637,9 +1073,15 @@
     $("setAudioFmt").value = s.default_audio_format || "mp3";
     $("setAudioBitrate").value = String(s.default_audio_bitrate ?? "192");
     $("setEmbedMeta").checked = s.embed_metadata !== false;
-    $("setSubLangs").value = Array.isArray(s.default_subtitle_langs)
-      ? s.default_subtitle_langs.join(", ")
-      : "en, en-orig, ar";
+    $("setDefaultSubs").checked = Boolean(s.default_subtitles);
+    $("subsChk").checked = Boolean(s.default_subtitles);
+    state.preferredSubLangs =
+      Array.isArray(s.default_subtitle_langs) && s.default_subtitle_langs.length
+        ? s.default_subtitle_langs.map((c) => String(c).trim().toLowerCase()).filter(Boolean)
+        : ["en", "ar"];
+    renderSettingsSubLangChips();
+    state.videoSelectedSubLangs = null;
+    renderVideoSubtitlesBar();
     $("setFragments").value = String(s.concurrent_fragments || 4);
     $("setRateLimit").value = s.default_rate_limit || "";
     $("setProxy").value = s.default_proxy || "";
@@ -829,13 +1271,22 @@
       if (!val) {
         state.inspectSeq += 1;
         state.lastInfo = null;
+        state.videoSelectedSubLangs = null;
+        setClipEnabled(false);
+        setPlaylistEnabled(false, false);
+        updateClipAvailability();
+        $("videoSubsBar").classList.add("hidden");
+        $("previewLoadPlaylistBtn").classList.add("hidden");
         $("previewCard").classList.add("hidden");
         $("emptyPreviewState").classList.remove("hidden");
       }
     });
     $("urlInput").addEventListener("paste", () => {
       clearTimeout(state.inspectTimer);
-      state.inspectTimer = setTimeout(() => runInspect(), 120);
+      state.inspectTimer = setTimeout(() => {
+        const pasted = $("urlInput").value.trim();
+        if (pasted) handleNewUrl(pasted);
+      }, 80);
     });
     $("urlInput").addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
@@ -848,6 +1299,11 @@
       $("urlInput").value = "";
       $("clearUrlBtn").classList.add("hidden");
       state.lastInfo = null;
+      state.videoSelectedSubLangs = null;
+      setClipEnabled(false);
+      setPlaylistEnabled(false, false);
+      $("videoSubsBar").classList.add("hidden");
+      $("previewLoadPlaylistBtn").classList.add("hidden");
       $("previewCard").classList.add("hidden");
       $("emptyPreviewState").classList.remove("hidden");
     });
@@ -861,7 +1317,7 @@
       if (text.trim() && text.includes(".")) {
         $("urlInput").value = text.trim();
         $("clearUrlBtn").classList.remove("hidden");
-        runInspect(text.trim());
+        handleNewUrl(text.trim());
       }
     });
 
@@ -871,7 +1327,7 @@
         if (text) {
           $("urlInput").value = text;
           $("clearUrlBtn").classList.remove("hidden");
-          runInspect(text);
+          handleNewUrl(text);
         }
       } catch {
         $("urlInput").focus();
@@ -879,6 +1335,7 @@
       }
     });
     $("inspectBtn").addEventListener("click", () => runInspect(undefined, true));
+    $("previewLoadPlaylistBtn").addEventListener("click", () => setPlaylistEnabled(true, true));
 
     // Mode, Quality, Format, Bitrate Chips
     $("modeVideoBtn").addEventListener("click", () => setMode("video"));
@@ -893,6 +1350,7 @@
       c.addEventListener("click", () => setAudioBitrate(c.dataset.bitrate));
     });
     $("compatChk").addEventListener("change", refreshSizeEstimate);
+    $("subsChk").addEventListener("change", renderVideoSubtitlesBar);
 
     // Cookies selector + security auto-delete
     $("cookiesSelect").addEventListener("change", async (e) => {
@@ -955,19 +1413,39 @@
     });
 
     // Playlist Panel
-    $("togglePlaylistBtn").addEventListener("click", () => setPlaylistEnabled(!state.playlistEnabled));
-    document.querySelectorAll("[data-pl-mode]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        state.playlistMode = btn.dataset.plMode;
-        document.querySelectorAll("[data-pl-mode]").forEach((b) => b.classList.toggle("active", b === btn));
-        $("plRangeBox").classList.toggle("hidden", state.playlistMode !== "range");
-        $("plPickBox").classList.toggle("hidden", state.playlistMode !== "pick");
-        refreshSizeEstimate();
-      });
+    $("togglePlaylistBtn").addEventListener("click", () => {
+      const url = $("urlInput").value.trim();
+      const purePl =
+        isPurePlaylistUrl(url) || Boolean(state.lastInfo && state.lastInfo.is_pure_playlist_url);
+      if (state.playlistEnabled && purePl) {
+        showToast("This link is a playlist — choose All, Range, or Pick Videos", "info");
+        return;
+      }
+      setPlaylistEnabled(!state.playlistEnabled);
     });
-    $("plFromInput").addEventListener("input", refreshSizeEstimate);
-    $("plToInput").addEventListener("input", refreshSizeEstimate);
+    document.querySelectorAll("[data-pl-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => setPlaylistMode(btn.dataset.plMode));
+    });
+    document.querySelectorAll("[data-pl-jump]").forEach((btn) => {
+      btn.addEventListener("click", () => setPlaylistMode(btn.dataset.plJump));
+    });
+    $("plFromInput").addEventListener("input", () => syncPlaylistRange("from", false));
+    $("plFromInput").addEventListener("change", () => syncPlaylistRange("from", true));
+    $("plToInput").addEventListener("input", () => syncPlaylistRange("to", false));
+    $("plToInput").addEventListener("change", () => syncPlaylistRange("to", true));
     $("plSearchInput").addEventListener("input", renderPlaylistEntries);
+    $("plSearchInput").addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        clearPlaylistSearch();
+        renderPlaylistEntries();
+      }
+    });
+    $("plSearchClearBtn").addEventListener("click", () => {
+      clearPlaylistSearch();
+      renderPlaylistEntries();
+      $("plSearchInput").focus();
+    });
     $("plSelectAllBtn").addEventListener("click", () => {
       state.selectedPlaylistIndices = new Set(state.playlistEntries.map((e) => e.index));
       renderPlaylistEntries();
@@ -978,7 +1456,10 @@
       renderPlaylistEntries();
       refreshSizeEstimate();
     });
-    $("plReloadBtn").addEventListener("click", () => runInspect(undefined, true));
+    $("plReloadBtn").addEventListener("click", () => {
+      clearPlaylistSearch();
+      runInspect(undefined, true);
+    });
 
     // Save To & Folder Open
     $("browseFolderBtn").addEventListener("click", async () => {
@@ -1004,8 +1485,21 @@
 
     // Primary Download / Queue / Cancel
     $("downloadBtn").addEventListener("click", async () => {
+      if (state.playlistEnabled && state.playlistMode === "range") {
+        syncPlaylistRange("from", true);
+      }
+      if (
+        state.playlistEnabled &&
+        state.playlistMode === "pick" &&
+        state.playlistEntries.length > 0 &&
+        state.selectedPlaylistIndices.size === 0
+      ) {
+        showToast("Select at least one video from the playlist first", "warn");
+        return;
+      }
       const payload = buildPayloadFromUI();
       if (!payload.url) { showToast("Paste a URL first", "warn"); return; }
+      clearPlaylistSearch();
       $("doneQuickActions").classList.add("hidden");
       $("progressFill").style.width = "0%";
       $("progressStatus").textContent = "Starting download...";
@@ -1020,8 +1514,21 @@
     });
     $("cancelBtn").addEventListener("click", () => api().cancel_download());
     $("addToQueueBtn").addEventListener("click", async () => {
+      if (state.playlistEnabled && state.playlistMode === "range") {
+        syncPlaylistRange("from", true);
+      }
+      if (
+        state.playlistEnabled &&
+        state.playlistMode === "pick" &&
+        state.playlistEntries.length > 0 &&
+        state.selectedPlaylistIndices.size === 0
+      ) {
+        showToast("Select at least one video from the playlist first", "warn");
+        return;
+      }
       const payload = buildPayloadFromUI();
       if (!payload.url) { showToast("Paste a URL first", "warn"); return; }
+      clearPlaylistSearch();
       const title = state.lastInfo ? state.lastInfo.title : "";
       const res = await api().queue_add(payload, title);
       if (res && res.ok) {
@@ -1157,6 +1664,26 @@
         $("setOutputDirText").textContent = res.path;
       }
     });
+    $("setSubLangQuickSelect").addEventListener("change", () => {
+      const val = $("setSubLangQuickSelect").value;
+      if (val) {
+        addPreferredSubLang(val);
+        $("setSubLangQuickSelect").value = "";
+      }
+    });
+    $("setSubLangAddBtn").addEventListener("click", () => {
+      if (addPreferredSubLang($("setSubLangCustomInput").value)) {
+        $("setSubLangCustomInput").value = "";
+      }
+    });
+    $("setSubLangCustomInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        if (addPreferredSubLang($("setSubLangCustomInput").value)) {
+          $("setSubLangCustomInput").value = "";
+        }
+      }
+    });
     $("saveSettingsBtn").addEventListener("click", async () => {
       const patch = {
         theme: $("setTheme").value,
@@ -1167,7 +1694,8 @@
         default_audio_format: $("setAudioFmt").value,
         default_audio_bitrate: $("setAudioBitrate").value,
         embed_metadata: $("setEmbedMeta").checked,
-        default_subtitle_langs: $("setSubLangs").value,
+        default_subtitles: $("setDefaultSubs").checked,
+        default_subtitle_langs: [...state.preferredSubLangs],
         concurrent_fragments: Math.max(1, Math.min(16, parseInt($("setFragments").value, 10) || 4)),
         default_rate_limit: $("setRateLimit").value.trim() || null,
         default_proxy: $("setProxy").value.trim() || null,

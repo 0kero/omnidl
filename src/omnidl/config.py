@@ -32,7 +32,8 @@ class UserConfig:
     default_quality: str = VideoQuality.BEST.value
     default_audio_format: str = AudioFormat.MP3.value
     default_audio_bitrate: str = "192"
-    default_subtitle_langs: list[str] = field(default_factory=lambda: ["en", "en-orig", "ar"])
+    default_subtitles: bool = False
+    default_subtitle_langs: list[str] = field(default_factory=lambda: ["en", "ar"])
     default_rate_limit: str | None = None
     default_proxy: str | None = None
     compat_mp4: bool = True
