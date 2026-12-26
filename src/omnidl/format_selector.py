@@ -238,18 +238,22 @@ def build_ytdlp_options(
     output_dir = Path(request.output_dir).expanduser()
     output_dir.mkdir(parents=True, exist_ok=True)
 
+    quality_tag = "%(height& [{}p]|)s" if request.mode == DownloadMode.VIDEO else ""
     if request.filename_template:
         template = request.filename_template
     elif request.allow_playlist and request.playlist_subfolder:
-        template = "%(playlist_title,playlist_id|Playlist).80B/%(playlist_index,autonumber)02d - %(title).130B [%(id)s].%(ext)s"
+        template = (
+            f"%(playlist_title,playlist_id|Playlist).80B/"
+            f"%(playlist_index,autonumber)02d - %(title).130B{quality_tag}.%(ext)s"
+        )
     elif request.allow_playlist:
-        template = "%(playlist_index,autonumber)02d - %(title).130B [%(id)s].%(ext)s"
+        template = f"%(playlist_index,autonumber)02d - %(title).130B{quality_tag}.%(ext)s"
     elif request.clip is not None:
         s_tag = _clip_filename_tag(request.clip.start)
         e_tag = _clip_filename_tag(request.clip.end)
-        template = f"%(title).130B [%(id)s] ({s_tag}-{e_tag}).%(ext)s"
+        template = f"%(title).130B{quality_tag} ({s_tag}-{e_tag}).%(ext)s"
     else:
-        template = "%(title).150B [%(id)s].%(ext)s"
+        template = f"%(title).150B{quality_tag}.%(ext)s"
     outtmpl = str(output_dir / template)
 
     opts: dict[str, Any] = {

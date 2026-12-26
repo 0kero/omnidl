@@ -64,15 +64,16 @@ def resolve_js_runtime() -> JSRuntimeInfo:
 
 
 def ensure_js_runtime_on_path(info: JSRuntimeInfo) -> None:
-    """Prepend the resolved JS runtime directory to the process PATH so yt-dlp finds it."""
+    """Prepend the resolved JS runtime directory to position 0 of process PATH so bundled Deno wins."""
     if not info.available or info.path is None:
         return
     rt_dir = str(info.path.parent)
     current = os.environ.get("PATH", "")
     parts = [p for p in current.split(os.pathsep) if p]
     norm = os.path.normcase(rt_dir)
-    if not any(os.path.normcase(p) == norm for p in parts):
-        os.environ["PATH"] = f"{rt_dir}{os.pathsep}{current}" if current else rt_dir
+    if not parts or os.path.normcase(parts[0]) != norm:
+        filtered = [p for p in parts if os.path.normcase(p) != norm]
+        os.environ["PATH"] = os.pathsep.join([rt_dir, *filtered])
 
 
 def resolve_and_expose_js_runtime() -> JSRuntimeInfo:
@@ -88,11 +89,13 @@ def download_windows_deno_binary(cache_dir: Path, *, timeout: float = 90.0) -> P
     if cached_exe.is_file() and cached_exe.stat().st_size > 1_000_000:
         return cached_exe
 
+    from . import __version__
+
     zip_path = cache_dir / "deno-win64.zip"
     ssl_ctx = ssl.create_default_context(cafile=certifi.where())
     req = urllib.request.Request(
         DENO_WIN64_ZIP_URL,
-        headers={"User-Agent": "OmniDL-Builder/3.1.0"},
+        headers={"User-Agent": f"OmniDL-Builder/{__version__}"},
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout, context=ssl_ctx) as resp, zip_path.open("wb") as fh:

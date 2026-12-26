@@ -64,6 +64,18 @@ def convert_to_audio(
     return source
 
 
+def _atomic_replace(src: Path, dst: Path) -> None:
+    """Replace dst with src, retrying briefly on transient Windows antivirus file locks."""
+    for attempt in range(4):
+        try:
+            src.replace(dst)
+            return
+        except PermissionError:
+            if attempt == 3:
+                raise
+            time.sleep(0.03 * (attempt + 1))
+
+
 def normalize_clipped_container(
     file_path: Path,
     ffmpeg_path: Path,
@@ -102,7 +114,7 @@ def normalize_clipped_container(
     try:
         rc = run_cancellable_ffmpeg(cmd, cancel_event=cancel_event)
         if rc == 0 and tmp_out.is_file() and tmp_out.stat().st_size > 0:
-            tmp_out.replace(file_path)
+            _atomic_replace(tmp_out, file_path)
             return True
     except DownloadCancelledError:
         raise
@@ -221,8 +233,6 @@ def ensure_whatsapp_compatible_mp4(
                 "yuv420p",
                 "-profile:v",
                 "high",
-                "-level",
-                "4.1",
                 "-crf",
                 "20",
                 "-preset",
@@ -246,7 +256,7 @@ def ensure_whatsapp_compatible_mp4(
         if rc == 0 and tmp_out.is_file() and tmp_out.stat().st_size > 0:
             if dest_mp4 != file_path and file_path.exists():
                 file_path.unlink(missing_ok=True)
-            tmp_out.replace(dest_mp4)
+            _atomic_replace(tmp_out, dest_mp4)
             return dest_mp4
     except DownloadCancelledError:
         raise

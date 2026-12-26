@@ -117,8 +117,8 @@ def resolve_ffmpeg(
 
     1. Explicit custom_location argument
     2. OMNIDL_FFMPEG environment variable
-    3. System PATH (shutil.which)
-    4. Project-local ./bin directory
+    3. Bundled app bin/ (PyInstaller frozen executable or project-local ./bin)
+    4. System PATH (shutil.which)
     5. static-ffmpeg package (auto-fetched on demand when auto_fetch=True, or already cached)
     6. imageio-ffmpeg package (if installed)
     """
@@ -135,17 +135,7 @@ def resolve_ffmpeg(
         if found:
             return found
 
-    # 3. System PATH
-    which_ffmpeg = shutil.which("ffmpeg")
-    if which_ffmpeg:
-        which_ffprobe = shutil.which("ffprobe")
-        return FFmpegInfo(
-            ffmpeg_path=Path(which_ffmpeg),
-            ffprobe_path=Path(which_ffprobe) if which_ffprobe else None,
-            source="system PATH",
-        )
-
-    # 4. Bundled app bin/ (PyInstaller frozen executable or project-local bin/)
+    # 3. Bundled app bin/ (preferred over system PATH to avoid stale system FFmpeg builds)
     candidate_dirs: list[tuple[Path, str]] = []
     if getattr(sys, "frozen", False):
         exe_dir = Path(sys.executable).resolve().parent
@@ -160,6 +150,16 @@ def resolve_ffmpeg(
         found_local = _check_location(cand_dir, label)
         if found_local:
             return found_local
+
+    # 4. System PATH
+    which_ffmpeg = shutil.which("ffmpeg")
+    if which_ffmpeg:
+        which_ffprobe = shutil.which("ffprobe")
+        return FFmpegInfo(
+            ffmpeg_path=Path(which_ffmpeg),
+            ffprobe_path=Path(which_ffprobe) if which_ffprobe else None,
+            source="system PATH",
+        )
 
     # 5. static-ffmpeg
     try:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 import threading
 import uuid
 from collections.abc import Callable
@@ -17,6 +18,8 @@ from .queue_store import (
     serialize_download_request,
 )
 from .url_utils import detect_platform, normalize_url
+
+_LOGGER = logging.getLogger("omnidl.queue")
 
 
 @dataclass
@@ -326,11 +329,23 @@ class QueueManager:
 
                 # Never let a single queue item prematurely delete a shared cookies.txt
                 per_item_req = replace(item.request, auto_delete_cookies_file=False)
-                res = self._engine.download(
-                    per_item_req,
-                    on_progress=_handle_progress,
-                    cancel_event=cancel_ev,
-                )
+                try:
+                    res = self._engine.download(
+                        per_item_req,
+                        on_progress=_handle_progress,
+                        cancel_event=cancel_ev,
+                    )
+                except Exception as exc:
+                    _LOGGER.exception("Unexpected error processing queue item %s", item.item_id)
+                    res = DownloadResult(
+                        success=False,
+                        url=item.url,
+                        mode=item.request.mode,
+                        platform=item.platform,
+                        title=item.title or None,
+                        error_category="unexpected_error",
+                        error_message=str(exc) or exc.__class__.__name__,
+                    )
 
                 with self._lock:
                     item.result = res
