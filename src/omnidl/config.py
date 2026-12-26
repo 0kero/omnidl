@@ -1,0 +1,70 @@
+"""Persistent user configuration for OmniDL."""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from platformdirs import user_config_dir
+
+from .models import AudioFormat, DownloadMode, VideoQuality, default_downloads_dir
+
+
+def get_config_path() -> Path:
+    override = os.environ.get("OMNIDL_CONFIG_DIR")
+    base = Path(override) if override else Path(user_config_dir("omnidl", appauthor=False))
+    return base / "config.json"
+
+
+@dataclass
+class UserConfig:
+    output_dir: str = ""
+    default_mode: str = DownloadMode.VIDEO.value
+    default_quality: str = VideoQuality.BEST.value
+    default_audio_format: str = AudioFormat.MP3.value
+    default_audio_bitrate: str = "192"
+    compat_mp4: bool = True
+    cookies_from_browser: str | None = None
+    concurrent_fragments: int = 4
+    embed_thumbnail: bool = True
+    embed_metadata: bool = True
+    ffmpeg_location: str | None = None
+    auto_update_engine: bool = True
+    last_update_check_ts: float = 0.0
+
+    def __post_init__(self) -> None:
+        if not self.output_dir:
+            self.output_dir = str(default_downloads_dir())
+
+    @property
+    def output_path(self) -> Path:
+        return Path(self.output_dir).expanduser()
+
+
+def load_config(path: Path | None = None) -> UserConfig:
+    cfg_path = path or get_config_path()
+    if not cfg_path.exists():
+        return UserConfig()
+    try:
+        raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return UserConfig()
+        valid_fields = {k: v for k, v in raw.items() if k in UserConfig.__dataclass_fields__}
+        return UserConfig(**valid_fields)
+    except Exception:
+        return UserConfig()
+
+
+def save_config(config: UserConfig, path: Path | None = None) -> Path:
+    cfg_path = path or get_config_path()
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    cfg_path.write_text(json.dumps(asdict(config), indent=2), encoding="utf-8")
+    return cfg_path
+
+
+def reset_config(path: Path | None = None) -> UserConfig:
+    cfg = UserConfig()
+    save_config(cfg, path=path)
+    return cfg

@@ -1,0 +1,142 @@
+"""Environment and dependency health diagnostics for OmniDL."""
+
+from __future__ import annotations
+
+import importlib.metadata
+import importlib.util
+import platform
+import sys
+from dataclasses import dataclass, field
+
+from .ffmpeg_resolver import resolve_ffmpeg
+
+
+@dataclass
+class CheckItem:
+    name: str
+    status: str  # "ok" | "warn" | "missing"
+    detail: str
+    fix_hint: str | None = None
+
+
+@dataclass
+class DoctorReport:
+    checks: list[CheckItem] = field(default_factory=list)
+
+    @property
+    def healthy(self) -> bool:
+        return all(c.status != "missing" for c in self.checks)
+
+
+def _pkg_version(import_name: str, dist_name: str | None = None) -> str | None:
+    if importlib.util.find_spec(import_name) is None:
+        return None
+    try:
+        return importlib.metadata.version(dist_name or import_name)
+    except Exception:
+        return "installed"
+
+
+def run_doctor(*, auto_fetch_ffmpeg: bool = False) -> DoctorReport:
+    checks: list[CheckItem] = []
+
+    # 1. Python version
+    py_ver = platform.python_version()
+    checks.append(
+        CheckItem(
+            name="Python",
+            status="ok" if sys.version_info >= (3, 10) else "missing",
+            detail=f"{py_ver} ({platform.system()} {platform.machine()})",
+            fix_hint=None if sys.version_info >= (3, 10) else "Python 3.10+ is required.",
+        )
+    )
+
+    # 2. yt-dlp
+    ytdlp_ver = _pkg_version("yt_dlp", "yt-dlp")
+    checks.append(
+        CheckItem(
+            name="yt-dlp (1,800+ site extractors)",
+            status="ok" if ytdlp_ver else "missing",
+            detail=f"v{ytdlp_ver}" if ytdlp_ver else "Not installed",
+            fix_hint=None if ytdlp_ver else 'pip install -U "yt-dlp[default]"',
+        )
+    )
+
+    # 3. FFmpeg / FFprobe
+    ff = resolve_ffmpeg(auto_fetch=auto_fetch_ffmpeg)
+    if ff.available:
+        probe_note = " + ffprobe" if ff.has_ffprobe else " (ffprobe missing)"
+        checks.append(
+            CheckItem(
+                name="FFmpeg / FFprobe",
+                status="ok" if ff.has_ffprobe else "warn",
+                detail=f"Found via {ff.source}{probe_note} ({ff.ffmpeg_path})",
+                fix_hint=None if ff.has_ffprobe else "Install static-ffmpeg or full FFmpeg for ffprobe support.",
+            )
+        )
+    else:
+        static_ver = _pkg_version("static_ffmpeg", "static-ffmpeg")
+        if static_ver:
+            checks.append(
+                CheckItem(
+                    name="FFmpeg / FFprobe",
+                    status="warn",
+                    detail=f"static-ffmpeg v{static_ver} installed (binaries will auto-download on first run)",
+                    fix_hint="Run 'omnidl doctor --bootstrap-ffmpeg' to pre-download FFmpeg now.",
+                )
+            )
+        else:
+            checks.append(
+                CheckItem(
+                    name="FFmpeg / FFprobe",
+                    status="missing",
+                    detail="Not found on PATH or bundled packages",
+                    fix_hint="pip install static-ffmpeg   (or install system FFmpeg)",
+                )
+            )
+
+    # 4. curl_cffi (TLS impersonation for Cloudflare/TikTok/anti-bot sites)
+    cffi_ver = _pkg_version("curl_cffi", "curl-cffi")
+    checks.append(
+        CheckItem(
+            name="curl_cffi (TLS impersonation)",
+            status="ok" if cffi_ver else "warn",
+            detail=f"v{cffi_ver}" if cffi_ver else "Not installed (optional, improves anti-bot site coverage)",
+            fix_hint=None if cffi_ver else "pip install curl-cffi",
+        )
+    )
+
+    # 5. Mutagen (audio metadata + embedded cover art)
+    mutagen_ver = _pkg_version("mutagen")
+    checks.append(
+        CheckItem(
+            name="mutagen (Audio tags & cover art)",
+            status="ok" if mutagen_ver else "warn",
+            detail=f"v{mutagen_ver}" if mutagen_ver else "Not installed (optional)",
+            fix_hint=None if mutagen_ver else "pip install mutagen",
+        )
+    )
+
+    # 6. Rich (Terminal UI)
+    rich_ver = _pkg_version("rich")
+    checks.append(
+        CheckItem(
+            name="rich (Terminal UI)",
+            status="ok" if rich_ver else "warn",
+            detail=f"v{rich_ver}" if rich_ver else "Not installed (using plain text fallback)",
+            fix_hint=None if rich_ver else "pip install rich",
+        )
+    )
+
+    # 7. CustomTkinter (Desktop GUI)
+    ctk_ver = _pkg_version("customtkinter")
+    checks.append(
+        CheckItem(
+            name="customtkinter (Desktop GUI)",
+            status="ok" if ctk_ver else "warn",
+            detail=f"v{ctk_ver}" if ctk_ver else "Not installed (CLI works; install for 'omnidl gui')",
+            fix_hint=None if ctk_ver else "pip install customtkinter pillow",
+        )
+    )
+
+    return DoctorReport(checks=checks)

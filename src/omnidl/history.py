@@ -1,0 +1,194 @@
+"""Persistent SQLite download history store for OmniDL."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+from .models import DownloadMode, DownloadRequest, DownloadResult
+from .updater import get_data_dir
+
+
+def get_history_db_path() -> Path:
+    return get_data_dir() / "history.db"
+
+
+@dataclass
+class HistoryEntry:
+    id: int
+    created_at: str
+    url: str
+    title: str
+    platform: str
+    mode: str
+    format_summary: str
+    status: str  # completed | failed | skipped | cancelled
+    file_paths: list[Path]
+    total_size_bytes: int
+    elapsed_seconds: float
+    extractor_used: str
+    error_message: str | None = None
+
+
+def _summarize_format(request: DownloadRequest, result: DownloadResult) -> str:
+    if result.mode == DownloadMode.IMAGE:
+        count = len(result.output_files)
+        return f"{count} photo{'s' if count != 1 else ''}"
+    if request.mode == DownloadMode.AUDIO:
+        br = "VBR" if request.audio_bitrate == "0" else f"{request.audio_bitrate}k"
+        return f"{request.audio_format.value.upper()} ({br})"
+    container = "MP4" if request.compat_mp4 else "Raw"
+    return f"{request.quality.value} {container}"
+
+
+def _calc_files_size(paths: list[Path]) -> int:
+    total = 0
+    for p in paths:
+        try:
+            if p.is_file():
+                total += p.stat().st_size
+        except OSError:
+            pass
+    return total
+
+
+class HistoryStore:
+    """Thread-safe SQLite store for completed and failed download records."""
+
+    def __init__(self, db_path: Path | None = None) -> None:
+        self.db_path = db_path or get_history_db_path()
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_schema()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_schema(self) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS downloads (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at TEXT NOT NULL,
+                    url TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    platform TEXT NOT NULL,
+                    mode TEXT NOT NULL,
+                    format_summary TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    file_paths_json TEXT NOT NULL,
+                    total_size_bytes INTEGER NOT NULL DEFAULT 0,
+                    elapsed_seconds REAL NOT NULL DEFAULT 0.0,
+                    extractor_used TEXT NOT NULL DEFAULT '',
+                    error_message TEXT
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_downloads_created ON downloads(created_at DESC)"
+            )
+
+    def record(self, request: DownloadRequest, result: DownloadResult) -> int:
+        if result.success:
+            status = "skipped" if result.skipped else "completed"
+        elif result.error_category == "cancelled":
+            status = "cancelled"
+        else:
+            status = "failed"
+
+        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        paths_json = json.dumps([str(p) for p in result.output_files])
+        size_bytes = _calc_files_size(result.output_files)
+        fmt_summary = _summarize_format(request, result)
+        title = result.title or result.url
+
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO downloads (
+                    created_at, url, title, platform, mode, format_summary,
+                    status, file_paths_json, total_size_bytes, elapsed_seconds,
+                    extractor_used, error_message
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    now_iso,
+                    result.url,
+                    title,
+                    result.platform,
+                    result.mode.value,
+                    fmt_summary,
+                    status,
+                    paths_json,
+                    size_bytes,
+                    round(result.elapsed_seconds, 2),
+                    result.extractor_used,
+                    result.error_message,
+                ),
+            )
+            return int(cur.lastrowid or 0)
+
+    def list_entries(
+        self,
+        *,
+        limit: int = 100,
+        search: str | None = None,
+        status: str | None = None,
+    ) -> list[HistoryEntry]:
+        clauses: list[str] = []
+        params: list[object] = []
+        if search and search.strip():
+            like = f"%{search.strip()}%"
+            clauses.append("(title LIKE ? OR url LIKE ? OR platform LIKE ?)")
+            params.extend([like, like, like])
+        if status and status.strip():
+            clauses.append("status = ?")
+            params.append(status.strip())
+
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT * FROM downloads {where} ORDER BY id DESC LIMIT ?"
+        params.append(max(1, limit))
+
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+
+        entries: list[HistoryEntry] = []
+        for row in rows:
+            raw_paths = json.loads(row["file_paths_json"] or "[]")
+            entries.append(
+                HistoryEntry(
+                    id=int(row["id"]),
+                    created_at=str(row["created_at"]),
+                    url=str(row["url"]),
+                    title=str(row["title"]),
+                    platform=str(row["platform"]),
+                    mode=str(row["mode"]),
+                    format_summary=str(row["format_summary"]),
+                    status=str(row["status"]),
+                    file_paths=[Path(p) for p in raw_paths if isinstance(p, str)],
+                    total_size_bytes=int(row["total_size_bytes"] or 0),
+                    elapsed_seconds=float(row["elapsed_seconds"] or 0.0),
+                    extractor_used=str(row["extractor_used"] or ""),
+                    error_message=row["error_message"],
+                )
+            )
+        return entries
+
+    def delete_entry(self, entry_id: int) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM downloads WHERE id = ?", (entry_id,))
+
+    def clear(self) -> int:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM downloads")
+            return int(cur.rowcount or 0)
+
+    def count(self) -> int:
+        with self._connect() as conn:
+            row = conn.execute("SELECT COUNT(*) FROM downloads").fetchone()
+            return int(row[0]) if row else 0

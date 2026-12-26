@@ -1,0 +1,873 @@
+"""Command-line interface and interactive wizard for OmniDL."""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import signal
+import sys
+import threading
+from collections.abc import Sequence
+from pathlib import Path
+
+from rich.console import Console
+from rich.panel import Panel
+from rich.progress import (
+    BarColumn,
+    DownloadColumn,
+    Progress,
+    SpinnerColumn,
+    TextColumn,
+    TimeRemainingColumn,
+    TransferSpeedColumn,
+)
+from rich.prompt import Confirm, Prompt
+from rich.table import Table
+
+from . import __version__
+from .config import UserConfig, get_config_path, load_config, reset_config, save_config
+from .doctor import run_doctor
+from .engine import DownloadEngine
+from .errors import OmniDLError
+from .history import HistoryStore
+from .models import (
+    AudioFormat,
+    ClipRange,
+    DownloadMode,
+    DownloadRequest,
+    DownloadResult,
+    MediaInfo,
+    ProgressEvent,
+    VideoQuality,
+)
+from .size_estimator import estimate_download_size, format_size_bytes
+from .updater import (
+    check_for_updates,
+    install_update,
+    reset_engine_overlay,
+)
+from .url_utils import detect_platform, has_playlist_context, load_urls_from_file, normalize_url
+
+KNOWN_SUBCOMMANDS = frozenset(
+    {"download", "inspect", "batch", "gui", "doctor", "config", "update", "history"}
+)
+BROWSERS = ("chrome", "edge", "firefox", "brave", "opera", "safari", "vivaldi")
+
+_CONSOLE: Console | None = None
+
+
+def _get_console() -> Console:
+    global _CONSOLE
+    if _CONSOLE is None:
+        if not getattr(sys.stdout, "isatty", lambda: False)():
+            _CONSOLE = Console(legacy_windows=False, force_terminal=False)
+        else:
+            try:
+                _CONSOLE = Console()
+            except OSError:
+                _CONSOLE = Console(legacy_windows=False, force_terminal=False)
+    return _CONSOLE
+
+
+def _format_duration(seconds: float | None) -> str:
+    if seconds is None or seconds < 0:
+        return "Unknown"
+    total = int(seconds)
+    hrs, rem = divmod(total, 3600)
+    mins, secs = divmod(rem, 60)
+    if hrs:
+        return f"{hrs}:{mins:02d}:{secs:02d}"
+    return f"{mins}:{secs:02d}"
+
+
+def _format_bytes(num: int | None) -> str:
+    if not num or num <= 0:
+        return "-"
+    value = float(num)
+    for unit in ("B", "KB", "MB", "GB"):
+        if value < 1024.0:
+            return f"{value:.1f} {unit}"
+        value /= 1024.0
+    return f"{value:.1f} TB"
+
+
+def _add_common_download_flags(parser: argparse.ArgumentParser, cfg: UserConfig) -> None:
+    mode_group = parser.add_argument_group("Mode & Quality")
+    mode_group.add_argument(
+        "-a",
+        "--audio",
+        action="store_true",
+        help="Download audio only (extracts and tags audio).",
+    )
+    mode_group.add_argument(
+        "-q",
+        "--quality",
+        default=cfg.default_quality,
+        help=f"Max video resolution: best, 2160p, 1440p, 1080p, 720p, 480p, 360p (default: {cfg.default_quality}).",
+    )
+    mode_group.add_argument(
+        "--audio-format",
+        default=cfg.default_audio_format,
+        help=f"Audio output format: mp3, m4a, opus, flac, wav, best (default: {cfg.default_audio_format}).",
+    )
+    mode_group.add_argument(
+        "--audio-bitrate",
+        default=cfg.default_audio_bitrate,
+        help=f"Audio bitrate in kbps (e.g. 320, 256, 192, 128, or 0 for VBR best; default: {cfg.default_audio_bitrate}).",
+    )
+    mode_group.add_argument(
+        "--raw",
+        action="store_true",
+        help="Prefer native best codecs (AV1/VP9/WebM) instead of MP4 (H.264/AAC) compatibility mode.",
+    )
+
+    out_group = parser.add_argument_group("Output & Playlist")
+    out_group.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        default=cfg.output_path,
+        help=f"Output directory (default: {cfg.output_path}).",
+    )
+    out_group.add_argument(
+        "--template",
+        default=None,
+        help="Custom yt-dlp filename template (e.g. '%%(uploader)s - %%(title)s.%%(ext)s').",
+    )
+    out_group.add_argument(
+        "--playlist",
+        action="store_true",
+        help="Download entire playlist if the link contains a playlist parameter.",
+    )
+    out_group.add_argument(
+        "--playlist-items",
+        default=None,
+        help="Select specific playlist items (e.g. '1-5,8').",
+    )
+    out_group.add_argument(
+        "--archive",
+        type=Path,
+        default=None,
+        help="Path to a download archive file to skip previously downloaded IDs.",
+    )
+    out_group.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Overwrite existing files instead of skipping.",
+    )
+
+    enh_group = parser.add_argument_group("Subtitles, Clipping & Metadata")
+    enh_group.add_argument(
+        "--subs",
+        action="store_true",
+        help="Download and embed subtitles (video mode).",
+    )
+    enh_group.add_argument(
+        "--sub-langs",
+        default="en",
+        help="Comma-separated subtitle language codes (default: en).",
+    )
+    enh_group.add_argument(
+        "--clip",
+        default=None,
+        help="Download only a time section, e.g. '00:30-01:45' or '10-60'.",
+    )
+    enh_group.add_argument(
+        "--sponsorblock",
+        choices=("mark", "remove"),
+        default=None,
+        help="Mark or remove SponsorBlock segments (YouTube).",
+    )
+    enh_group.add_argument(
+        "--no-thumbnail",
+        action="store_true",
+        help="Do not embed cover art / thumbnail.",
+    )
+    enh_group.add_argument(
+        "--no-metadata",
+        action="store_true",
+        help="Do not embed media metadata tags.",
+    )
+
+    net_group = parser.add_argument_group("Auth, Network & Engine")
+    net_group.add_argument(
+        "--cookies-from-browser",
+        choices=BROWSERS,
+        default=cfg.cookies_from_browser,
+        help="Import cookies from a local browser for login/age-gated/private content.",
+    )
+    net_group.add_argument(
+        "--cookies",
+        type=Path,
+        default=None,
+        help="Path to a Netscape-format cookies.txt file.",
+    )
+    net_group.add_argument(
+        "--proxy",
+        default=None,
+        help="HTTP/HTTPS/SOCKS5 proxy URL (e.g. socks5://127.0.0.1:1080).",
+    )
+    net_group.add_argument(
+        "--rate-limit",
+        default=None,
+        help="Max download speed (e.g. 5M, 500K).",
+    )
+    net_group.add_argument(
+        "--fragments",
+        type=int,
+        default=cfg.concurrent_fragments,
+        help=f"Concurrent fragment downloads for HLS/DASH (default: {cfg.concurrent_fragments}).",
+    )
+    net_group.add_argument(
+        "--no-fallback",
+        action="store_true",
+        help="Disable Tier-2 generic webpage fallback extractor.",
+    )
+    net_group.add_argument(
+        "--ffmpeg-location",
+        default=cfg.ffmpeg_location,
+        help="Explicit path to ffmpeg binary or directory.",
+    )
+
+
+def build_parser(cfg: UserConfig | None = None) -> argparse.ArgumentParser:
+    cfg = cfg or load_config()
+    parser = argparse.ArgumentParser(
+        prog="omnidl",
+        description="OmniDL — Universal Video & Audio Downloader (1,800+ sites, CLI + Wizard + GUI).",
+        epilog=(
+            "Examples:\n"
+            "  omnidl                                  Launch interactive wizard\n"
+            "  omnidl https://youtu.be/dQw4w9WgXcQ     Download video (best compatible MP4)\n"
+            "  omnidl https://youtu.be/... -a          Download audio only (MP3 + cover art)\n"
+            "  omnidl https://tiktok.com/... -q 1080p  Cap video resolution at 1080p\n"
+            "  omnidl inspect https://...              Preview formats & metadata\n"
+            "  omnidl batch urls.txt -a                Batch download links from file\n"
+            "  omnidl gui                              Launch desktop GUI\n"
+            "  omnidl doctor                           Check yt-dlp, FFmpeg & dependencies\n"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("-V", "--version", action="version", version=f"omnidl {__version__}")
+
+    subparsers = parser.add_subparsers(dest="command")
+
+    # download
+    dl_parser = subparsers.add_parser("download", help="Download a video or audio from a URL.")
+    dl_parser.add_argument("url", help="Video or webpage URL.")
+    _add_common_download_flags(dl_parser, cfg)
+
+    # inspect
+    insp_parser = subparsers.add_parser("inspect", help="Inspect a URL without downloading.")
+    insp_parser.add_argument("url", help="Video or webpage URL.")
+    insp_parser.add_argument("--playlist", action="store_true", help="Inspect full playlist entries.")
+    insp_parser.add_argument("--cookies-from-browser", choices=BROWSERS, default=cfg.cookies_from_browser)
+    insp_parser.add_argument("--cookies", type=Path, default=None)
+    insp_parser.add_argument("--proxy", default=None)
+
+    # batch
+    batch_parser = subparsers.add_parser(
+        "batch", help="Download multiple URLs from a text file or command-line list."
+    )
+    batch_parser.add_argument(
+        "sources",
+        nargs="+",
+        help="Path to a .txt file of URLs (one per line) and/or multiple URLs.",
+    )
+    _add_common_download_flags(batch_parser, cfg)
+
+    # gui
+    subparsers.add_parser("gui", help="Launch the modern dark-mode Desktop GUI.")
+
+    # doctor
+    doc_parser = subparsers.add_parser("doctor", help="Check system dependencies and FFmpeg status.")
+    doc_parser.add_argument(
+        "--bootstrap-ffmpeg",
+        action="store_true",
+        help="Download bundled static FFmpeg & FFprobe immediately if not already cached.",
+    )
+
+    # config
+    cfg_parser = subparsers.add_parser("config", help="View or update persistent default settings.")
+    cfg_parser.add_argument("--show", action="store_true", help="Show current configuration.")
+    cfg_parser.add_argument("--reset", action="store_true", help="Reset configuration to defaults.")
+    cfg_parser.add_argument(
+        "--set",
+        dest="set_pairs",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="Update a config field (e.g. output_dir=D:\\Videos default_quality=1080p).",
+    )
+
+    # update
+    upd_parser = subparsers.add_parser(
+        "update", help="Check for or install the latest yt-dlp engine update."
+    )
+    upd_parser.add_argument("--check", action="store_true", help="Only check without installing.")
+    upd_parser.add_argument("--force", action="store_true", help="Reinstall even if already up to date.")
+    upd_parser.add_argument("--reset", action="store_true", help="Reset to the bundled yt-dlp version.")
+
+    # history
+    hist_parser = subparsers.add_parser("history", help="View or search past downloads.")
+    hist_parser.add_argument("--limit", type=int, default=20, help="Max entries to show (default: 20).")
+    hist_parser.add_argument("--search", default=None, help="Filter history by title, URL, or platform.")
+    hist_parser.add_argument("--clear", action="store_true", help="Clear all download history.")
+
+    return parser
+
+
+def _preprocess_argv(argv: Sequence[str]) -> list[str]:
+    """Allow `omnidl <url> [flags]` shorthand without typing `download`."""
+    args = list(argv)
+    if not args:
+        return args
+    first = args[0]
+    if first in KNOWN_SUBCOMMANDS or first in ("-h", "--help", "-V", "--version"):
+        return args
+    if not first.startswith("-"):
+        return ["download", *args]
+    return args
+
+
+def _request_from_args(args: argparse.Namespace, cfg: UserConfig, url: str = "") -> DownloadRequest:
+    mode = DownloadMode.AUDIO if args.audio else DownloadMode.VIDEO
+    quality = VideoQuality.parse(args.quality)
+    audio_format = AudioFormat.parse(args.audio_format)
+    clip = ClipRange.parse(args.clip) if args.clip else None
+    sub_langs = [lang.strip() for lang in (args.sub_langs or "en").split(",") if lang.strip()]
+
+    return DownloadRequest(
+        url=url,
+        mode=mode,
+        quality=quality,
+        audio_format=audio_format,
+        audio_bitrate=str(args.audio_bitrate),
+        compat_mp4=not args.raw if args.raw else cfg.compat_mp4,
+        output_dir=args.output,
+        filename_template=args.template,
+        allow_playlist=bool(args.playlist),
+        playlist_items=args.playlist_items,
+        subtitles=bool(args.subs),
+        subtitle_langs=sub_langs,
+        embed_thumbnail=(not args.no_thumbnail) and cfg.embed_thumbnail,
+        embed_metadata=(not args.no_metadata) and cfg.embed_metadata,
+        clip=clip,
+        sponsorblock=args.sponsorblock,
+        cookies_from_browser=args.cookies_from_browser,
+        cookies_file=args.cookies,
+        proxy=args.proxy,
+        rate_limit=args.rate_limit,
+        archive_file=args.archive,
+        concurrent_fragments=max(1, int(args.fragments)),
+        allow_fallback_extractor=not args.no_fallback,
+        ffmpeg_location=args.ffmpeg_location,
+        overwrite=bool(args.overwrite),
+    )
+
+
+def _render_media_info(info: MediaInfo) -> None:
+    lines = [
+        f"[bold cyan]Title:[/bold cyan] {info.title}",
+        f"[bold cyan]Platform:[/bold cyan] {info.platform}  ([dim]{info.extractor}[/dim])",
+        f"[bold cyan]Uploader:[/bold cyan] {info.uploader or 'Unknown'}",
+        f"[bold cyan]Duration:[/bold cyan] {'LIVE' if info.is_live else _format_duration(info.duration_seconds)}",
+    ]
+    if info.is_playlist:
+        lines.append(f"[bold cyan]Playlist Items:[/bold cyan] {info.playlist_count or 'Unknown'}")
+    if info.video_heights:
+        heights_str = ", ".join(f"{h}p" for h in info.video_heights[:8])
+        lines.append(f"[bold cyan]Available Resolutions:[/bold cyan] {heights_str}")
+
+    if not info.is_playlist and not info.is_live:
+        est_best = estimate_download_size(info, mode=DownloadMode.VIDEO, quality=VideoQuality.BEST)
+        est_720 = estimate_download_size(info, mode=DownloadMode.VIDEO, quality=VideoQuality.HD_720)
+        est_mp3 = estimate_download_size(
+            info, mode=DownloadMode.AUDIO, audio_format=AudioFormat.MP3, audio_bitrate="192"
+        )
+        lines.append(
+            f"[bold cyan]Estimated Sizes:[/bold cyan] "
+            f"Best Video {est_best.label}  |  720p {est_720.label}  |  MP3 (192k) {est_mp3.label}"
+        )
+
+    _get_console().print(Panel("\n".join(lines), title="Media Inspection", border_style="cyan"))
+
+    if info.formats:
+        table = Table(title="Top Streams", show_lines=False)
+        table.add_column("ID", style="dim")
+        table.add_column("Type")
+        table.add_column("Ext")
+        table.add_column("Resolution")
+        table.add_column("FPS", justify="right")
+        table.add_column("Codecs")
+        table.add_column("Size", justify="right")
+
+        # Show up to 15 most relevant formats (highest video + top audio)
+        video_fmts = sorted(
+            [f for f in info.formats if f.is_video],
+            key=lambda f: (f.height or 0, f.fps or 0, f.filesize_bytes or 0),
+            reverse=True,
+        )[:10]
+        audio_fmts = sorted(
+            [f for f in info.formats if f.is_audio_only],
+            key=lambda f: (f.abr or 0, f.filesize_bytes or 0),
+            reverse=True,
+        )[:5]
+
+        for fmt in [*video_fmts, *audio_fmts]:
+            kind = "[green]Audio[/green]" if fmt.is_audio_only else "[blue]Video[/blue]"
+            codecs = (
+                f"{fmt.acodec}"
+                if fmt.is_audio_only
+                else f"{fmt.vcodec or '-'}/{fmt.acodec or 'none'}"
+            )
+            table.add_row(
+                fmt.format_id,
+                kind,
+                fmt.ext,
+                fmt.resolution,
+                f"{fmt.fps:.0f}" if fmt.fps else "-",
+                codecs[:28],
+                _format_bytes(fmt.filesize_bytes),
+            )
+        _get_console().print(table)
+
+
+def _render_result(result: DownloadResult) -> None:
+    if result.success:
+        if result.skipped:
+            _get_console().print(f"[yellow]Skipped (already in archive):[/yellow] {result.url}")
+            return
+        files_text = "\n".join(f"  • {p}" for p in result.output_files) or "  (Saved to output folder)"
+        _get_console().print(
+            Panel(
+                f"[bold green]Download Complete[/bold green] ({result.elapsed_seconds:.1f}s via {result.extractor_used})\n"
+                f"[bold]Title:[/bold] {result.title or 'Media'}\n"
+                f"[bold]Platform:[/bold] {result.platform}  |  [bold]Mode:[/bold] {result.mode.value}\n"
+                f"[bold]Saved Files:[/bold]\n{files_text}",
+                border_style="green",
+            )
+        )
+    else:
+        body = f"[bold red]{result.error_message or 'Download failed'}[/bold red]"
+        if result.suggestion:
+            body += f"\n\n[bold yellow]Tip:[/bold yellow] {result.suggestion}"
+        _get_console().print(Panel(body, title=f"Failed ({result.error_category or 'error'})", border_style="red"))
+
+
+def _execute_download_with_progress(
+    engine: DownloadEngine,
+    request: DownloadRequest,
+) -> DownloadResult:
+    cancel_event = threading.Event()
+    prev_handler = signal.getsignal(signal.SIGINT)
+
+    def _on_sigint(_signum: int, _frame: object) -> None:
+        cancel_event.set()
+        _get_console().print("\n[yellow]Cancelling download...[/yellow]")
+
+    with contextlib.suppress(ValueError):
+        signal.signal(signal.SIGINT, _on_sigint)
+
+    try:
+        with Progress(
+            SpinnerColumn(),
+            TextColumn("[progress.description]{task.description}"),
+            BarColumn(bar_width=32),
+            TextColumn("{task.percentage:>5.1f}%"),
+            DownloadColumn(),
+            TransferSpeedColumn(),
+            TimeRemainingColumn(),
+            console=_get_console(),
+            transient=True,
+        ) as progress:
+            task_id = progress.add_task(f"Connecting ({detect_platform(request.url)})...", total=100)
+
+            def _on_progress(ev: ProgressEvent) -> None:
+                desc = ev.filename or ev.message or ev.status
+                if len(desc) > 45:
+                    desc = desc[:42] + "..."
+                if ev.total_bytes and ev.downloaded_bytes is not None:
+                    progress.update(
+                        task_id,
+                        total=ev.total_bytes,
+                        completed=ev.downloaded_bytes,
+                        description=f"[cyan]{desc}[/cyan]",
+                    )
+                elif ev.percent is not None:
+                    progress.update(
+                        task_id,
+                        total=100,
+                        completed=ev.percent,
+                        description=f"[cyan]{desc}[/cyan]",
+                    )
+                else:
+                    progress.update(task_id, description=f"[yellow]{ev.message}[/yellow]")
+
+            return engine.download(request, on_progress=_on_progress, cancel_event=cancel_event)
+    finally:
+        with contextlib.suppress(ValueError):
+            signal.signal(signal.SIGINT, prev_handler)
+
+
+def _run_interactive_wizard(cfg: UserConfig) -> int:
+    console = _get_console()
+    console.print(
+        Panel(
+            "[bold cyan]OmniDL[/bold cyan] — Universal Video & Audio Downloader\n"
+            "[dim]Supports YouTube, TikTok, Facebook, Instagram, X, Reddit, Vimeo, SoundCloud & 1,800+ sites[/dim]",
+            border_style="cyan",
+        )
+    )
+
+    engine = DownloadEngine(ffmpeg_location=cfg.ffmpeg_location, auto_fetch_ffmpeg=True)
+
+    while True:
+        raw_url = Prompt.ask("\n[bold]Paste video/audio URL[/bold] (or 'q' to quit)").strip()
+        if raw_url.lower() in ("q", "quit", "exit"):
+            return 0
+        try:
+            url = normalize_url(raw_url)
+        except OmniDLError as exc:
+            console.print(f"[red]{exc}[/red]")
+            continue
+
+        is_pure_pl, is_vid_in_pl = has_playlist_context(url)
+        allow_playlist = is_pure_pl
+        if is_vid_in_pl:
+            allow_playlist = Confirm.ask(
+                "This link contains a playlist. Download the ENTIRE playlist?",
+                default=False,
+            )
+
+        with console.status(f"[cyan]Inspecting {detect_platform(url)} link...[/cyan]"):
+            try:
+                info = engine.probe(
+                    url,
+                    cookies_from_browser=cfg.cookies_from_browser,
+                    allow_playlist=allow_playlist,
+                )
+                _render_media_info(info)
+            except OmniDLError as exc:
+                console.print(f"[yellow]Preview unavailable ({exc}); will still attempt download.[/yellow]")
+
+        mode_choice = Prompt.ask(
+            "Download mode",
+            choices=["video", "audio"],
+            default=cfg.default_mode,
+        )
+        mode = DownloadMode(mode_choice)
+
+        quality = VideoQuality.parse(cfg.default_quality)
+        audio_fmt = AudioFormat.parse(cfg.default_audio_format)
+        audio_bitrate = cfg.default_audio_bitrate
+        compat_mp4 = cfg.compat_mp4
+        subtitles = False
+
+        if mode == DownloadMode.VIDEO:
+            q_choice = Prompt.ask(
+                "Max resolution",
+                choices=["best", "2160p", "1440p", "1080p", "720p", "480p", "360p"],
+                default=cfg.default_quality,
+            )
+            quality = VideoQuality.parse(q_choice)
+            compat_mp4 = Confirm.ask("Prefer universal MP4 (H.264/AAC) compatibility?", default=cfg.compat_mp4)
+            subtitles = Confirm.ask("Download & embed subtitles (if available)?", default=False)
+        else:
+            af_choice = Prompt.ask(
+                "Audio format",
+                choices=["mp3", "m4a", "opus", "flac", "wav", "best"],
+                default=cfg.default_audio_format,
+            )
+            audio_fmt = AudioFormat.parse(af_choice)
+            if audio_fmt in (AudioFormat.MP3, AudioFormat.M4A, AudioFormat.OPUS):
+                audio_bitrate = Prompt.ask(
+                    "Bitrate (kbps)",
+                    choices=["320", "256", "192", "128"],
+                    default=cfg.default_audio_bitrate if cfg.default_audio_bitrate in ("320", "256", "192", "128") else "192",
+                )
+
+        out_dir_str = Prompt.ask("Output folder", default=str(cfg.output_path))
+        req = DownloadRequest(
+            url=url,
+            mode=mode,
+            quality=quality,
+            audio_format=audio_fmt,
+            audio_bitrate=audio_bitrate,
+            compat_mp4=compat_mp4,
+            output_dir=Path(out_dir_str).expanduser(),
+            allow_playlist=allow_playlist,
+            subtitles=subtitles,
+            embed_thumbnail=cfg.embed_thumbnail,
+            embed_metadata=cfg.embed_metadata,
+            cookies_from_browser=cfg.cookies_from_browser,
+            concurrent_fragments=cfg.concurrent_fragments,
+            ffmpeg_location=cfg.ffmpeg_location,
+        )
+
+        result = _execute_download_with_progress(engine, req)
+        _render_result(result)
+
+        if not Confirm.ask("\nDownload another link?", default=True):
+            return 0
+
+
+def _cmd_doctor(bootstrap_ffmpeg: bool) -> int:
+    console = _get_console()
+    if bootstrap_ffmpeg:
+        with console.status("[cyan]Fetching static FFmpeg & FFprobe binaries...[/cyan]"):
+            report = run_doctor(auto_fetch_ffmpeg=True)
+    else:
+        report = run_doctor(auto_fetch_ffmpeg=False)
+
+    table = Table(title="OmniDL System Diagnostics")
+    table.add_column("Component", style="bold")
+    table.add_column("Status")
+    table.add_column("Details")
+    table.add_column("Action / Tip")
+
+    style_map = {
+        "ok": "[bold green]OK[/bold green]",
+        "warn": "[bold yellow]WARN[/bold yellow]",
+        "missing": "[bold red]MISSING[/bold red]",
+    }
+    for check in report.checks:
+        table.add_row(
+            check.name,
+            style_map.get(check.status, check.status),
+            check.detail,
+            check.fix_hint or "-",
+        )
+    console.print(table)
+    return 0 if report.healthy else 1
+
+
+def _cmd_config(args: argparse.Namespace) -> int:
+    console = _get_console()
+    if args.reset:
+        cfg = reset_config()
+        console.print(f"[green]Configuration reset to defaults[/green] ({get_config_path()})")
+    else:
+        cfg = load_config()
+
+    if args.set_pairs:
+        bool_fields = {"compat_mp4", "embed_thumbnail", "embed_metadata", "auto_update_engine"}
+        int_fields = {"concurrent_fragments"}
+        for pair in args.set_pairs:
+            if "=" not in pair:
+                console.print(f"[red]Invalid --set format '{pair}'. Use KEY=VALUE.[/red]")
+                return 2
+            key, val = pair.split("=", 1)
+            key = key.strip()
+            val = val.strip()
+            if key not in UserConfig.__dataclass_fields__:
+                valid = ", ".join(UserConfig.__dataclass_fields__.keys())
+                console.print(f"[red]Unknown config key '{key}'. Valid keys: {valid}[/red]")
+                return 2
+            if key in bool_fields:
+                setattr(cfg, key, val.lower() in ("1", "true", "yes", "on"))
+            elif key in int_fields:
+                setattr(cfg, key, int(val))
+            elif val.lower() in ("none", "null", ""):
+                setattr(cfg, key, None)
+            else:
+                setattr(cfg, key, val)
+        path = save_config(cfg)
+        console.print(f"[green]Saved configuration to {path}[/green]")
+
+    table = Table(title=f"OmniDL Configuration ({get_config_path()})")
+    table.add_column("Key", style="cyan")
+    table.add_column("Value")
+    for field_name in UserConfig.__dataclass_fields__:
+        table.add_row(field_name, str(getattr(cfg, field_name)))
+    console.print(table)
+    return 0
+
+
+def _cmd_update(args: argparse.Namespace) -> int:
+    console = _get_console()
+    if args.reset:
+        ver = reset_engine_overlay()
+        console.print(f"[green]Reset engine to bundled yt-dlp v{ver}.[/green]")
+        return 0
+
+    if args.check:
+        with console.status("[cyan]Checking PyPI for latest yt-dlp version...[/cyan]"):
+            chk = check_for_updates()
+        if chk.error:
+            console.print(f"[red]Update check failed:[/red] {chk.error}")
+            return 1
+        if chk.update_available:
+            console.print(
+                f"[bold yellow]Update available:[/bold yellow] v{chk.current_version} -> v{chk.latest_version}\n"
+                "Run [cyan]omnidl update[/cyan] to install."
+            )
+        else:
+            console.print(f"[bold green]Already on the latest version (yt-dlp v{chk.current_version}).[/bold green]")
+        return 0
+
+    with console.status("[cyan]Checking and updating yt-dlp engine...[/cyan]"):
+        res = install_update(force=bool(args.force))
+    if res.success:
+        style = "bold green" if res.updated else "green"
+        console.print(f"[{style}]{res.message}[/{style}]")
+        return 0
+    console.print(f"[bold red]{res.message}[/bold red]")
+    return 1
+
+
+def _cmd_history(args: argparse.Namespace) -> int:
+    console = _get_console()
+    store = HistoryStore()
+    if args.clear:
+        deleted = store.clear()
+        console.print(f"[green]Cleared {deleted} history record(s).[/green]")
+        return 0
+
+    entries = store.list_entries(limit=max(1, args.limit), search=args.search)
+    if not entries:
+        console.print("[dim]No download history entries found.[/dim]")
+        return 0
+
+    table = Table(title=f"OmniDL Download History ({len(entries)} shown)")
+    table.add_column("Date", style="dim")
+    table.add_column("Status")
+    table.add_column("Platform")
+    table.add_column("Format")
+    table.add_column("Size", justify="right")
+    table.add_column("Title")
+
+    status_styles = {
+        "completed": "[green]OK[/green]",
+        "skipped": "[yellow]SKIP[/yellow]",
+        "cancelled": "[yellow]CANCEL[/yellow]",
+        "failed": "[red]FAIL[/red]",
+    }
+    for item in entries:
+        title_short = item.title[:55] + "..." if len(item.title) > 58 else item.title
+        table.add_row(
+            item.created_at,
+            status_styles.get(item.status, item.status),
+            item.platform,
+            item.format_summary,
+            format_size_bytes(item.total_size_bytes, exact=True) if item.total_size_bytes else "-",
+            title_short,
+        )
+    console.print(table)
+    return 0
+
+
+def _cmd_batch(args: argparse.Namespace, cfg: UserConfig) -> int:
+    console = _get_console()
+    urls: list[str] = []
+    for src in args.sources:
+        p = Path(src)
+        if p.is_file():
+            urls.extend(load_urls_from_file(p))
+        else:
+            urls.append(normalize_url(src))
+
+    if not urls:
+        console.print("[yellow]No valid URLs found to download.[/yellow]")
+        return 1
+
+    template_req = _request_from_args(args, cfg, url=urls[0])
+    engine = DownloadEngine(ffmpeg_location=template_req.ffmpeg_location, auto_fetch_ffmpeg=True)
+
+    console.print(f"[bold cyan]Starting batch download of {len(urls)} link(s)...[/bold cyan]")
+
+    def _on_item_done(idx: int, total: int, res: DownloadResult) -> None:
+        if res.success:
+            tag = "[yellow]SKIP[/yellow]" if res.skipped else "[green]OK[/green]"
+            console.print(f"[{idx}/{total}] {tag} {res.title or res.url}")
+        else:
+            console.print(f"[{idx}/{total}] [red]FAIL[/red] {res.url} — {res.error_message}")
+
+    summary = engine.download_batch(urls, template_req, on_item_complete=_on_item_done)
+    console.print(
+        Panel(
+            f"[bold]Total:[/bold] {summary.total}  |  "
+            f"[green]Succeeded:[/green] {summary.succeeded}  |  "
+            f"[yellow]Skipped:[/yellow] {summary.skipped}  |  "
+            f"[red]Failed:[/red] {summary.failed}",
+            title="Batch Summary",
+            border_style="green" if summary.failed == 0 else "yellow",
+        )
+    )
+    return 0 if summary.failed == 0 else 1
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    cfg = load_config()
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+
+    if not raw_argv:
+        return _run_interactive_wizard(cfg)
+
+    processed = _preprocess_argv(raw_argv)
+    parser = build_parser(cfg)
+    args = parser.parse_args(processed)
+
+    if args.command == "doctor":
+        return _cmd_doctor(bootstrap_ffmpeg=bool(args.bootstrap_ffmpeg))
+
+    if args.command == "config":
+        return _cmd_config(args)
+
+    if args.command == "update":
+        return _cmd_update(args)
+
+    if args.command == "history":
+        return _cmd_history(args)
+
+    if args.command == "gui":
+        from .gui import launch_gui
+
+        launch_gui()
+        return 0
+
+    if args.command == "inspect":
+        console = _get_console()
+        engine = DownloadEngine(ffmpeg_location=cfg.ffmpeg_location, auto_fetch_ffmpeg=False)
+        try:
+            with console.status("[cyan]Probing URL...[/cyan]"):
+                info = engine.probe(
+                    args.url,
+                    cookies_from_browser=args.cookies_from_browser,
+                    cookies_file=args.cookies,
+                    proxy=args.proxy,
+                    allow_playlist=bool(args.playlist),
+                )
+            _render_media_info(info)
+            return 0
+        except OmniDLError as exc:
+            console.print(f"[bold red]{exc}[/bold red]")
+            if exc.suggestion:
+                console.print(f"[yellow]Tip: {exc.suggestion}[/yellow]")
+            return 1
+
+    if args.command == "batch":
+        try:
+            return _cmd_batch(args, cfg)
+        except (ValueError, FileNotFoundError, OmniDLError) as exc:
+            _get_console().print(f"[bold red]{exc}[/bold red]")
+            return 1
+
+    if args.command == "download":
+        try:
+            req = _request_from_args(args, cfg, url=args.url)
+        except ValueError as exc:
+            _get_console().print(f"[bold red]{exc}[/bold red]")
+            return 2
+
+        engine = DownloadEngine(ffmpeg_location=req.ffmpeg_location, auto_fetch_ffmpeg=True)
+        result = _execute_download_with_progress(engine, req)
+        _render_result(result)
+        return 0 if result.success else 1
+
+    parser.print_help()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,380 @@
+"""Self-updating yt-dlp engine overlay (works in both source Python and frozen OmniDL.exe)."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.metadata
+import json
+import os
+import shutil
+import ssl
+import sys
+import time
+import urllib.request
+import zipfile
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import certifi
+from packaging.version import InvalidVersion, Version
+from platformdirs import user_data_dir
+
+WEEK_SECONDS = 7 * 24 * 60 * 60
+PYPI_URL_TEMPLATE = "https://pypi.org/pypi/{package}/json"
+OVERLAY_PACKAGES = ("yt-dlp", "yt-dlp-ejs")
+
+
+def get_data_dir() -> Path:
+    override = os.environ.get("OMNIDL_DATA_DIR")
+    return Path(override) if override else Path(user_data_dir("omnidl", appauthor=False))
+
+
+def get_overlay_dir() -> Path:
+    return get_data_dir() / "engine_updates"
+
+
+def get_manifest_path() -> Path:
+    return get_overlay_dir() / "manifest.json"
+
+
+def _load_manifest() -> dict[str, Any]:
+    path = get_manifest_path()
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_manifest(data: dict[str, Any]) -> None:
+    path = get_manifest_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def activate_engine_overlay() -> bool:
+    """Prepend the engine_updates overlay directory to sys.path before yt_dlp is imported."""
+    overlay = get_overlay_dir()
+    if (overlay / "yt_dlp").is_dir():
+        overlay_str = str(overlay)
+        if overlay_str not in sys.path:
+            sys.path.insert(0, overlay_str)
+        elif sys.path[0] != overlay_str:
+            sys.path.remove(overlay_str)
+            sys.path.insert(0, overlay_str)
+        return True
+    return False
+
+
+def get_active_ytdlp_version() -> str:
+    """Return the version of the currently active yt-dlp (overlay if installed, else bundled)."""
+    activate_engine_overlay()
+    manifest = _load_manifest()
+    if (get_overlay_dir() / "yt_dlp").is_dir() and manifest.get("yt_dlp_version"):
+        return str(manifest["yt_dlp_version"])
+    try:
+        import yt_dlp.version as ytdlp_ver  # type: ignore[import-untyped]
+
+        ver = getattr(ytdlp_ver, "__version__", None)
+        if ver:
+            return str(ver)
+    except Exception:
+        pass
+    try:
+        return importlib.metadata.version("yt-dlp")
+    except Exception:
+        return "unknown"
+
+
+def is_using_overlay() -> bool:
+    return (get_overlay_dir() / "yt_dlp").is_dir()
+
+
+def should_run_weekly_check(last_check_ts: float, *, now: float | None = None) -> bool:
+    """Return True if at least 7 days have elapsed since the last engine update check."""
+    current = time.time() if now is None else now
+    if last_check_ts <= 0:
+        return True
+    return (current - last_check_ts) >= WEEK_SECONDS
+
+
+@dataclass
+class WheelArtifact:
+    package: str
+    version: str
+    url: str
+    sha256: str
+
+
+@dataclass
+class UpdateCheckResult:
+    current_version: str
+    latest_version: str
+    update_available: bool
+    artifacts: list[WheelArtifact]
+    error: str | None = None
+
+
+@dataclass
+class UpdateInstallResult:
+    success: bool
+    previous_version: str
+    new_version: str
+    updated: bool
+    message: str
+
+
+def _parse_version_safe(raw: str) -> Version | None:
+    try:
+        return Version(raw.strip())
+    except InvalidVersion:
+        return None
+
+
+def is_newer_version(latest: str, current: str) -> bool:
+    v_latest = _parse_version_safe(latest)
+    v_current = _parse_version_safe(current)
+    if v_latest is not None and v_current is not None:
+        return v_latest > v_current
+    return latest.strip() != current.strip()
+
+
+def _fetch_json(url: str, *, timeout: float = 12.0) -> dict[str, Any]:
+    ssl_ctx = ssl.create_default_context(cafile=certifi.where())
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "OmniDL-Updater/2.0",
+            "Accept": "application/json",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=timeout, context=ssl_ctx) as resp:
+        raw = resp.read().decode("utf-8")
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError("Unexpected PyPI response format")
+    return data
+
+
+def _select_pure_python_wheel(package: str, payload: dict[str, Any]) -> WheelArtifact | None:
+    version = str((payload.get("info") or {}).get("version") or "").strip()
+    if not version:
+        return None
+    urls = payload.get("urls") or []
+    for entry in urls:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("packagetype") != "bdist_wheel":
+            continue
+        filename = str(entry.get("filename") or "")
+        if filename.endswith("none-any.whl"):
+            sha = str((entry.get("digests") or {}).get("sha256") or "")
+            dl_url = str(entry.get("url") or "")
+            if dl_url and sha:
+                return WheelArtifact(package=package, version=version, url=dl_url, sha256=sha)
+    return None
+
+
+def check_for_updates(*, timeout: float = 12.0) -> UpdateCheckResult:
+    """Query PyPI for the latest yt-dlp (and yt-dlp-ejs) wheel releases."""
+    current = get_active_ytdlp_version()
+    try:
+        main_payload = _fetch_json(PYPI_URL_TEMPLATE.format(package="yt-dlp"), timeout=timeout)
+        main_wheel = _select_pure_python_wheel("yt-dlp", main_payload)
+        if main_wheel is None:
+            return UpdateCheckResult(
+                current_version=current,
+                latest_version=current,
+                update_available=False,
+                artifacts=[],
+                error="Could not find a pure-Python yt-dlp wheel on PyPI.",
+            )
+
+        artifacts = [main_wheel]
+        # Best-effort fetch companion yt-dlp-ejs pure-Python wheel
+        try:
+            ejs_payload = _fetch_json(PYPI_URL_TEMPLATE.format(package="yt-dlp-ejs"), timeout=timeout)
+            ejs_wheel = _select_pure_python_wheel("yt-dlp-ejs", ejs_payload)
+            if ejs_wheel is not None:
+                artifacts.append(ejs_wheel)
+        except Exception:
+            pass
+
+        available = is_newer_version(main_wheel.version, current)
+        return UpdateCheckResult(
+            current_version=current,
+            latest_version=main_wheel.version,
+            update_available=available,
+            artifacts=artifacts,
+        )
+    except Exception as exc:
+        return UpdateCheckResult(
+            current_version=current,
+            latest_version=current,
+            update_available=False,
+            artifacts=[],
+            error=str(exc),
+        )
+
+
+def _download_and_verify_wheel(
+    artifact: WheelArtifact,
+    dest_file: Path,
+    *,
+    timeout: float = 45.0,
+) -> None:
+    ssl_ctx = ssl.create_default_context(cafile=certifi.where())
+    req = urllib.request.Request(artifact.url, headers={"User-Agent": "OmniDL-Updater/2.0"})
+    hasher = hashlib.sha256()
+    with urllib.request.urlopen(req, timeout=timeout, context=ssl_ctx) as resp, dest_file.open("wb") as fh:
+        while True:
+            chunk = resp.read(64 * 1024)
+            if not chunk:
+                break
+            fh.write(chunk)
+            hasher.update(chunk)
+    actual_sha = hasher.hexdigest().lower()
+    if actual_sha != artifact.sha256.lower():
+        dest_file.unlink(missing_ok=True)
+        raise ValueError(
+            f"SHA-256 checksum mismatch for {artifact.package} "
+            f"(expected {artifact.sha256[:12]}..., got {actual_sha[:12]}...)."
+        )
+
+
+def _safe_extract_wheel(wheel_path: Path, target_dir: Path) -> None:
+    """Safely extract wheel contents into target_dir while blocking zip-slip paths."""
+    resolved_root = target_dir.resolve()
+    with zipfile.ZipFile(wheel_path, "r") as zf:
+        for member in zf.infolist():
+            member_path = (target_dir / member.filename).resolve()
+            if not str(member_path).startswith(str(resolved_root)):
+                raise ValueError(f"Unsafe path in wheel archive: {member.filename}")
+        zf.extractall(target_dir)
+
+
+def _evict_ytdlp_modules() -> None:
+    """Unload cached yt_dlp / yt_dlp_ejs modules so the new overlay loads on next use."""
+    for name in list(sys.modules.keys()):
+        if name == "yt_dlp" or name.startswith("yt_dlp.") or name == "yt_dlp_ejs" or name.startswith("yt_dlp_ejs."):
+            sys.modules.pop(name, None)
+
+
+def install_update(
+    check_result: UpdateCheckResult | None = None,
+    *,
+    force: bool = False,
+    on_status: Callable[[str], None] | None = None,
+) -> UpdateInstallResult:
+    """Check (if needed), download, SHA-256 verify, and install the latest yt-dlp overlay."""
+    def _status(msg: str) -> None:
+        if on_status is not None:
+            on_status(msg)
+
+    _status("Checking PyPI for latest yt-dlp release...")
+    check = check_result or check_for_updates()
+    if check.error:
+        return UpdateInstallResult(
+            success=False,
+            previous_version=check.current_version,
+            new_version=check.current_version,
+            updated=False,
+            message=f"Update check failed: {check.error}",
+        )
+
+    if not check.update_available and not force:
+        return UpdateInstallResult(
+            success=True,
+            previous_version=check.current_version,
+            new_version=check.current_version,
+            updated=False,
+            message=f"Already up to date (yt-dlp v{check.current_version}).",
+        )
+
+    data_dir = get_data_dir()
+    overlay_dir = get_overlay_dir()
+    staging_dir = data_dir / f".engine_staging_{int(time.time())}"
+    backup_dir = data_dir / f".engine_backup_{int(time.time())}"
+    wheels_dir = data_dir / ".wheels_tmp"
+
+    try:
+        staging_dir.mkdir(parents=True, exist_ok=True)
+        wheels_dir.mkdir(parents=True, exist_ok=True)
+
+        for art in check.artifacts:
+            _status(f"Downloading {art.package} v{art.version}...")
+            whl_file = wheels_dir / f"{art.package}-{art.version}.whl"
+            _download_and_verify_wheel(art, whl_file)
+            _status(f"Verifying & installing {art.package} v{art.version}...")
+            _safe_extract_wheel(whl_file, staging_dir)
+
+        if not (staging_dir / "yt_dlp").is_dir():
+            raise RuntimeError("Extracted wheel did not contain yt_dlp package.")
+
+        manifest = {
+            "yt_dlp_version": check.latest_version,
+            "packages": {a.package: a.version for a in check.artifacts},
+            "updated_at": time.time(),
+        }
+        (staging_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+        # Atomic-style swap with brief retry (guards against transient Windows Defender folder locks)
+        def _rename_with_retry(src: Path, dst: Path) -> None:
+            for attempt in range(5):
+                try:
+                    src.rename(dst)
+                    return
+                except PermissionError:
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.15)
+
+        if overlay_dir.exists():
+            _rename_with_retry(overlay_dir, backup_dir)
+        try:
+            _rename_with_retry(staging_dir, overlay_dir)
+        except Exception:
+            if backup_dir.exists() and not overlay_dir.exists():
+                _rename_with_retry(backup_dir, overlay_dir)
+            raise
+        finally:
+            if backup_dir.exists():
+                shutil.rmtree(backup_dir, ignore_errors=True)
+
+        activate_engine_overlay()
+        _evict_ytdlp_modules()
+
+        return UpdateInstallResult(
+            success=True,
+            previous_version=check.current_version,
+            new_version=check.latest_version,
+            updated=True,
+            message=f"Updated yt-dlp from v{check.current_version} to v{check.latest_version}.",
+        )
+    except Exception as exc:
+        return UpdateInstallResult(
+            success=False,
+            previous_version=check.current_version,
+            new_version=check.current_version,
+            updated=False,
+            message=f"Failed to install update: {exc}",
+        )
+    finally:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        shutil.rmtree(wheels_dir, ignore_errors=True)
+
+
+def reset_engine_overlay() -> str:
+    """Remove any downloaded overlay and revert cleanly to the bundled yt-dlp."""
+    overlay = get_overlay_dir()
+    overlay_str = str(overlay)
+    while overlay_str in sys.path:
+        sys.path.remove(overlay_str)
+    if overlay.exists():
+        shutil.rmtree(overlay, ignore_errors=True)
+    _evict_ytdlp_modules()
+    return get_active_ytdlp_version()

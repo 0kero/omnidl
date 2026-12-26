@@ -1,0 +1,256 @@
+"""Structured errors and human-friendly error classification."""
+
+from __future__ import annotations
+
+
+class OmniDLError(Exception):
+    """Base error with category and actionable remediation advice."""
+
+    category: str = "error"
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        category: str | None = None,
+        suggestion: str | None = None,
+        original_error: Exception | None = None,
+    ) -> None:
+        super().__init__(message)
+        if category is not None:
+            self.category = category
+        self.suggestion = suggestion
+        self.original_error = original_error
+
+
+class InvalidURLError(OmniDLError):
+    category = "invalid_url"
+
+
+class DRMProtectedError(OmniDLError):
+    category = "drm_protected"
+
+
+class AuthenticationRequiredError(OmniDLError):
+    category = "auth_required"
+
+
+class GeoRestrictedError(OmniDLError):
+    category = "geo_restricted"
+
+
+class UnavailableMediaError(OmniDLError):
+    category = "unavailable"
+
+
+class RateLimitedError(OmniDLError):
+    category = "rate_limited"
+
+
+class NetworkError(OmniDLError):
+    category = "network"
+
+
+class MissingDependencyError(OmniDLError):
+    category = "missing_dependency"
+
+
+class DownloadCancelledError(OmniDLError):
+    category = "cancelled"
+
+
+class UnsupportedSiteError(OmniDLError):
+    category = "unsupported_site"
+
+
+def classify_error(exc: Exception | str) -> OmniDLError:
+    """Translate raw yt-dlp / network / OS errors into structured OmniDL errors."""
+    if isinstance(exc, OmniDLError):
+        return exc
+
+    raw = str(exc).strip() or exc.__class__.__name__
+    lower = raw.lower()
+    orig = exc if isinstance(exc, Exception) else None
+
+    if any(
+        token in lower
+        for token in (
+            "drm",
+            "widevine",
+            "playready",
+            "fairplay",
+            "encrypted stream",
+            "this video is drm protected",
+        )
+    ):
+        return DRMProtectedError(
+            "This media is protected by DRM encryption and cannot be downloaded.",
+            suggestion="Only non-DRM, publicly or session-accessible media streams are supported.",
+            original_error=orig,
+        )
+
+    if any(
+        token in lower
+        for token in (
+            "could not copy",
+            "cookie database",
+            "failed to decrypt with dpapi",
+            "app-bound",
+            "could not find chrome cookies",
+            "could not find edge cookies",
+        )
+    ):
+        return AuthenticationRequiredError(
+            f"Could not read browser cookies ({raw}).",
+            category="cookie_access_failed",
+            suggestion=(
+                "Windows locks Chrome/Edge cookies while background processes run. "
+                "Either close all Edge/Chrome background tasks ('taskkill /F /IM msedge.exe'), "
+                "use Firefox ('--cookies-from-browser firefox'), or export a cookies.txt file "
+                "using the 'Get cookies.txt LOCALLY' browser extension and pass '--cookies cookies.txt'."
+            ),
+            original_error=orig,
+        )
+
+    if any(
+        token in lower
+        for token in (
+            "sign in to confirm",
+            "login required",
+            "log in",
+            "cookies",
+            "age-restricted",
+            "confirm your age",
+            "members-only",
+            "subscribers only",
+            "not a bot",
+            "authentication",
+            "http error 401",
+            "http error 403",
+            "private video",
+            "you must be logged in",
+        )
+    ):
+        return AuthenticationRequiredError(
+            f"Access requires login, cookies, or age verification ({raw}).",
+            suggestion=(
+                "Pass --cookies-from-browser chrome (or edge/firefox/brave) "
+                "or --cookies path/to/cookies.txt to use your logged-in browser session."
+            ),
+            original_error=orig,
+        )
+
+    if any(
+        token in lower
+        for token in (
+            "geo-restricted",
+            "not available in your country",
+            "uploader has not made this video available in your country",
+            "blocked in your country",
+            "region",
+        )
+    ):
+        return GeoRestrictedError(
+            f"This media is geo-restricted in your region ({raw}).",
+            suggestion="Try using --proxy <proxy_url> or a VPN connected to an allowed region.",
+            original_error=orig,
+        )
+
+    if any(
+        token in lower
+        for token in (
+            "429",
+            "too many requests",
+            "rate limit",
+            "ratelimit",
+            "slow down",
+        )
+    ):
+        return RateLimitedError(
+            f"The platform temporarily rate-limited requests ({raw}).",
+            suggestion="Wait a moment, try --rate-limit 2M, or supply browser cookies.",
+            original_error=orig,
+        )
+
+    if "impersonate" in lower and ("not available" in lower or "impersonation" in lower):
+        return MissingDependencyError(
+            f"Browser TLS impersonation dependency (curl-cffi) is required for this site ({raw}).",
+            suggestion="Install curl-cffi ('pip install curl-cffi') and rebuild OmniDL.exe.",
+            original_error=orig,
+        )
+
+    if any(
+        token in lower
+        for token in (
+            "ffmpeg",
+            "ffprobe",
+            "avconv",
+            "postprocessing",
+        )
+    ) and ("not found" in lower or "installed" in lower or "missing" in lower):
+        return MissingDependencyError(
+            f"FFmpeg/FFprobe is required for merging or audio conversion ({raw}).",
+            suggestion="Run 'omnidl doctor' to inspect FFmpeg status or install static-ffmpeg / system FFmpeg.",
+            original_error=orig,
+        )
+
+    if any(
+        token in lower
+        for token in (
+            "video unavailable",
+            "has been removed",
+            "deleted",
+            "does not exist",
+            "http error 404",
+            "http error 410",
+            "account associated with this video has been terminated",
+            "no video formats found",
+        )
+    ):
+        return UnavailableMediaError(
+            f"The requested media is unavailable or has been removed ({raw}).",
+            suggestion="Verify the URL opens in a normal browser and is not deleted.",
+            original_error=orig,
+        )
+
+    if any(
+        token in lower
+        for token in (
+            "timed out",
+            "timeout",
+            "connection reset",
+            "connection refused",
+            "getaddrinfo failed",
+            "name resolution",
+            "temporary failure in name resolution",
+            "network is unreachable",
+            "ssl",
+            "eof occurred in violation of protocol",
+            "unable to download webpage",
+        )
+    ):
+        return NetworkError(
+            f"Network failure while contacting the server ({raw}).",
+            suggestion="Check your internet connection, firewall, or try again with --proxy.",
+            original_error=orig,
+        )
+
+    if any(
+        token in lower
+        for token in (
+            "unsupported url",
+            "no suitable extractor",
+        )
+    ):
+        return UnsupportedSiteError(
+            f"No media stream could be extracted from this URL ({raw}).",
+            suggestion="Make sure the link points directly to a page containing a video or audio stream.",
+            original_error=orig,
+        )
+
+    return OmniDLError(
+        raw,
+        category="download_failed",
+        suggestion="Try updating yt-dlp ('pip install -U yt-dlp') or passing --cookies-from-browser.",
+        original_error=orig,
+    )

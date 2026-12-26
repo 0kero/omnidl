@@ -1,0 +1,462 @@
+"""Spotify Track/Album/Playlist metadata resolver, YouTube audio matcher, and Mutagen tagger.
+
+Note: Does NOT bypass or decrypt Spotify DRM. Reads public Spotify metadata only,
+matches the official audio on YouTube/YouTube Music, and tags the downloaded file
+with Spotify's official metadata and cover art.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import ssl
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import certifi
+from bs4 import BeautifulSoup
+
+from .fallback_extractor import DEFAULT_USER_AGENT
+
+_SPOTIFY_URL_RE = re.compile(
+    r"https?://(?:open|play)\.spotify\.com/(?:intl-[a-z-]+/)?(track|album|playlist)/([A-Za-z0-9]+)",
+    re.IGNORECASE,
+)
+
+_UNWANTED_MATCH_KEYWORDS = (
+    "reaction",
+    "karaoke",
+    "nightcore",
+    "slowed",
+    "reverb",
+    "8d audio",
+    "8d ",
+    "cover",
+    "tutorial",
+    "piano version",
+    "guitar lesson",
+    "bass boosted",
+    "hour version",
+    "1 hour",
+    "10 hours",
+)
+
+
+@dataclass
+class SpotifyTrack:
+    title: str
+    artists: list[str] = field(default_factory=list)
+    album: str | None = None
+    duration_seconds: float | None = None
+    cover_url: str | None = None
+    track_number: int | None = None
+    spotify_id: str | None = None
+
+    @property
+    def artist_display(self) -> str:
+        return ", ".join(self.artists) if self.artists else "Unknown Artist"
+
+    @property
+    def search_query(self) -> str:
+        if self.artists:
+            return f"{self.artists[0]} - {self.title} official audio"
+        return f"{self.title} official audio"
+
+    @property
+    def display_name(self) -> str:
+        if self.artists:
+            return f"{self.artist_display} - {self.title}"
+        return self.title
+
+
+@dataclass
+class SpotifyCollection:
+    kind: str  # "track" | "album" | "playlist"
+    spotify_id: str
+    title: str
+    creator: str | None = None
+    cover_url: str | None = None
+    tracks: list[SpotifyTrack] = field(default_factory=list)
+
+    @property
+    def is_collection(self) -> bool:
+        return self.kind in ("album", "playlist")
+
+
+def is_spotify_url(url: str) -> bool:
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    return host in ("open.spotify.com", "play.spotify.com", "spotify.link", "spotify.com")
+
+
+def parse_spotify_url(url: str) -> tuple[str, str] | None:
+    """Return (kind, spotify_id) for track/album/playlist URLs, or None."""
+    m = _SPOTIFY_URL_RE.search(url)
+    if not m:
+        return None
+    return m.group(1).lower(), m.group(2)
+
+
+def _pick_largest_image(images: Any) -> str | None:
+    if not isinstance(images, list) or not images:
+        return None
+    best_url: str | None = None
+    best_area = -1
+    for item in images:
+        if not isinstance(item, dict):
+            continue
+        url = item.get("url")
+        if not isinstance(url, str) or not url:
+            continue
+        w = item.get("maxWidth") or item.get("width") or 0
+        h = item.get("maxHeight") or item.get("height") or w
+        area = int(w) * int(h)
+        if area >= best_area:
+            best_area = area
+            best_url = url
+    return best_url
+
+
+def parse_spotify_embed_html(html: str, kind: str, spotify_id: str) -> SpotifyCollection | None:
+    """Parse Spotify's embed page __NEXT_DATA__ JSON into tracks and collection metadata."""
+    soup = BeautifulSoup(html, "html.parser")
+    script = soup.find("script", attrs={"id": "__NEXT_DATA__"})
+    if script is None:
+        return None
+    raw = script.string or script.get_text()
+    if not raw:
+        return None
+    try:
+        payload = json.loads(raw)
+    except Exception:
+        return None
+
+    entity = (
+        payload.get("props", {})
+        .get("pageProps", {})
+        .get("state", {})
+        .get("data", {})
+        .get("entity")
+    )
+    if not isinstance(entity, dict):
+        return None
+
+    title = str(entity.get("name") or entity.get("title") or "Spotify Media").strip()
+    cover_url = _pick_largest_image(
+        (entity.get("visualIdentity") or {}).get("image")
+        or (entity.get("coverArt") or {}).get("sources")
+    )
+
+    if kind == "track":
+        artists = [
+            str(a["name"]).strip()
+            for a in (entity.get("artists") or [])
+            if isinstance(a, dict) and a.get("name")
+        ]
+        if not artists and entity.get("subtitle"):
+            artists = [s.strip() for s in str(entity["subtitle"]).split(",") if s.strip()]
+        dur_ms = entity.get("duration")
+        dur_sec = (float(dur_ms) / 1000.0) if isinstance(dur_ms, (int, float)) and dur_ms > 0 else None
+        album_name = None
+        album_obj = entity.get("albumOfTrack")
+        if isinstance(album_obj, dict) and album_obj.get("name"):
+            album_name = str(album_obj["name"]).strip()
+        track = SpotifyTrack(
+            title=title,
+            artists=artists,
+            album=album_name,
+            duration_seconds=dur_sec,
+            cover_url=cover_url,
+            track_number=1,
+            spotify_id=spotify_id,
+        )
+        return SpotifyCollection(
+            kind="track",
+            spotify_id=spotify_id,
+            title=track.display_name,
+            creator=track.artist_display,
+            cover_url=cover_url,
+            tracks=[track],
+        )
+
+    # Album or Playlist
+    creator = str(entity.get("subtitle") or "").strip() or None
+    track_list = entity.get("trackList") or []
+    tracks: list[SpotifyTrack] = []
+    for idx, item in enumerate(track_list, start=1):
+        if not isinstance(item, dict):
+            continue
+        t_title = str(item.get("title") or item.get("name") or "").strip()
+        if not t_title:
+            continue
+        sub = str(item.get("subtitle") or "").strip()
+        artists = [a.strip() for a in re.split(r",\s*", sub) if a.strip()] if sub else []
+        if not artists and creator and kind == "album":
+            artists = [creator]
+        dur_ms = item.get("duration")
+        dur_sec = (float(dur_ms) / 1000.0) if isinstance(dur_ms, (int, float)) and dur_ms > 0 else None
+        uri = str(item.get("uri") or "")
+        tid = uri.rsplit(":", 1)[-1] if ":" in uri else None
+        tracks.append(
+            SpotifyTrack(
+                title=t_title,
+                artists=artists,
+                album=title if kind == "album" else None,
+                duration_seconds=dur_sec,
+                cover_url=cover_url,
+                track_number=idx,
+                spotify_id=tid,
+            )
+        )
+
+    return SpotifyCollection(
+        kind=kind,
+        spotify_id=spotify_id,
+        title=title,
+        creator=creator,
+        cover_url=cover_url,
+        tracks=tracks,
+    )
+
+
+def _http_get_text(url: str, *, proxy: str | None = None, timeout: float = 15.0) -> tuple[str, str]:
+    ssl_ctx = ssl.create_default_context(cafile=certifi.where())
+    handlers: list[urllib.request.BaseHandler] = [urllib.request.HTTPSHandler(context=ssl_ctx)]
+    if proxy:
+        handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+    opener = urllib.request.build_opener(*handlers)
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": DEFAULT_USER_AGENT,
+            "Accept-Language": "en-US,en;q=0.9",
+        },
+    )
+    with opener.open(req, timeout=timeout) as resp:
+        final_url = resp.geturl()
+        body = resp.read(4 * 1024 * 1024).decode("utf-8", errors="replace")
+    return final_url, body
+
+
+def fetch_spotify_metadata(url: str, *, proxy: str | None = None) -> SpotifyCollection:
+    """Resolve public Spotify track, album, or playlist metadata without an API key."""
+    parsed = parse_spotify_url(url)
+    if parsed is None:
+        # Resolve spotify.link short redirects
+        final_url, _ = _http_get_text(url, proxy=proxy)
+        parsed = parse_spotify_url(final_url)
+        if parsed is None:
+            raise ValueError(
+                "Unsupported Spotify URL. Provide a Spotify track, album, or public playlist link."
+            )
+
+    kind, spotify_id = parsed
+    embed_url = f"https://open.spotify.com/embed/{kind}/{spotify_id}"
+    _, embed_html = _http_get_text(embed_url, proxy=proxy)
+    collection = parse_spotify_embed_html(embed_html, kind, spotify_id)
+    if collection is not None and collection.tracks:
+        return collection
+
+    # Fallback: official oEmbed (works for single tracks)
+    if kind == "track":
+        oembed_url = (
+            "https://open.spotify.com/oembed?url="
+            + urllib.parse.quote(f"https://open.spotify.com/track/{spotify_id}", safe="")
+        )
+        _, oembed_raw = _http_get_text(oembed_url, proxy=proxy)
+        data = json.loads(oembed_raw)
+        title = str(data.get("title") or "Spotify Track").strip()
+        thumb = data.get("thumbnail_url")
+        track = SpotifyTrack(title=title, cover_url=thumb, track_number=1, spotify_id=spotify_id)
+        return SpotifyCollection(
+            kind="track",
+            spotify_id=spotify_id,
+            title=title,
+            cover_url=thumb,
+            tracks=[track],
+        )
+
+    raise ValueError(
+        "Could not read tracks from this Spotify link. Make sure the playlist is set to Public."
+    )
+
+
+def score_youtube_candidate(track: SpotifyTrack, candidate: dict[str, Any]) -> float:
+    """Score a YouTube search result against a Spotify track (higher = better match)."""
+    score = 0.0
+    cand_title = str(candidate.get("title") or "").lower()
+    cand_channel = str(candidate.get("channel") or candidate.get("uploader") or "").lower()
+    cand_dur = candidate.get("duration")
+
+    track_title_lower = track.title.lower()
+    primary_artist = track.artists[0].lower() if track.artists else ""
+
+    # 1. Title overlap
+    if track_title_lower in cand_title:
+        score += 35.0
+    else:
+        words = [w for w in re.findall(r"\w+", track_title_lower) if len(w) > 2]
+        if words:
+            matched = sum(1 for w in words if w in cand_title)
+            score += 25.0 * (matched / len(words))
+
+    # 2. Artist presence
+    if primary_artist and (primary_artist in cand_title or primary_artist in cand_channel):
+        score += 25.0
+
+    # 3. Official / Topic channel preference
+    if cand_channel.endswith(" - topic"):
+        score += 30.0
+    if "official audio" in cand_title or "official lyric" in cand_title:
+        score += 18.0
+    elif "official" in cand_title or "vevo" in cand_channel:
+        score += 10.0
+
+    # 4. Duration proximity (crucial to avoid 1-hour loops, reactions, or clips)
+    if track.duration_seconds and isinstance(cand_dur, (int, float)) and cand_dur > 0:
+        diff = abs(float(cand_dur) - track.duration_seconds)
+        if diff <= 5:
+            score += 40.0
+        elif diff <= 15:
+            score += 28.0
+        elif diff <= 30:
+            score += 10.0
+        elif diff > 90:
+            score -= 45.0
+        else:
+            score -= 15.0
+
+    # 5. Penalize covers/reactions/nightcore unless Spotify title itself asks for them
+    for bad in _UNWANTED_MATCH_KEYWORDS:
+        if bad in cand_title and bad not in track_title_lower:
+            score -= 35.0
+
+    return score
+
+
+def select_best_youtube_url(track: SpotifyTrack, entries: list[dict[str, Any]]) -> str | None:
+    """Pick the highest-scoring YouTube watch URL from ytsearch candidates."""
+    valid = [e for e in entries if isinstance(e, dict) and (e.get("webpage_url") or e.get("url") or e.get("id"))]
+    if not valid:
+        return None
+    best = max(valid, key=lambda e: score_youtube_candidate(track, e))
+    url = best.get("webpage_url") or best.get("url")
+    if isinstance(url, str) and url.startswith(("http://", "https://")):
+        return url
+    vid_id = best.get("id")
+    if isinstance(vid_id, str) and vid_id:
+        return f"https://www.youtube.com/watch?v={vid_id}"
+    return None
+
+
+def _download_cover_bytes(cover_url: str | None, *, proxy: str | None = None) -> bytes | None:
+    if not cover_url:
+        return None
+    try:
+        ssl_ctx = ssl.create_default_context(cafile=certifi.where())
+        handlers: list[urllib.request.BaseHandler] = [urllib.request.HTTPSHandler(context=ssl_ctx)]
+        if proxy:
+            handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+        opener = urllib.request.build_opener(*handlers)
+        req = urllib.request.Request(cover_url, headers={"User-Agent": DEFAULT_USER_AGENT})
+        with opener.open(req, timeout=15.0) as resp:
+            return resp.read(5 * 1024 * 1024)
+    except Exception:
+        return None
+
+
+def apply_spotify_tags(
+    file_path: Path,
+    track: SpotifyTrack,
+    *,
+    cover_bytes: bytes | None = None,
+) -> bool:
+    """Write Spotify's title, artist, album, track number, and cover art via Mutagen."""
+    if not file_path.is_file():
+        return False
+    ext = file_path.suffix.lower()
+    try:
+        if ext == ".mp3":
+            from mutagen.id3 import APIC, ID3, TALB, TIT2, TPE1, TRCK
+            from mutagen.id3 import error as id3_error
+
+            try:
+                tags = ID3(str(file_path))
+            except id3_error:
+                tags = ID3()
+            tags.setall("TIT2", [TIT2(encoding=3, text=track.title)])
+            if track.artists:
+                tags.setall("TPE1", [TPE1(encoding=3, text=track.artist_display)])
+            if track.album:
+                tags.setall("TALB", [TALB(encoding=3, text=track.album)])
+            if track.track_number:
+                tags.setall("TRCK", [TRCK(encoding=3, text=str(track.track_number))])
+            if cover_bytes:
+                mime = "image/png" if cover_bytes.startswith(b"\x89PNG") else "image/jpeg"
+                tags.setall(
+                    "APIC",
+                    [APIC(encoding=3, mime=mime, type=3, desc="Cover", data=cover_bytes)],
+                )
+            tags.save(str(file_path))
+            return True
+
+        if ext in (".m4a", ".mp4"):
+            from mutagen.mp4 import MP4, MP4Cover
+
+            audio = MP4(str(file_path))
+            audio["\xa9nam"] = [track.title]
+            if track.artists:
+                audio["\xa9ART"] = [track.artist_display]
+            if track.album:
+                audio["\xa9alb"] = [track.album]
+            if track.track_number:
+                audio["trkn"] = [(track.track_number, 0)]
+            if cover_bytes:
+                fmt = (
+                    MP4Cover.FORMAT_PNG
+                    if cover_bytes.startswith(b"\x89PNG")
+                    else MP4Cover.FORMAT_JPEG
+                )
+                audio["covr"] = [MP4Cover(cover_bytes, imageformat=fmt)]
+            audio.save()
+            return True
+
+        if ext == ".flac":
+            from mutagen.flac import FLAC, Picture
+
+            audio = FLAC(str(file_path))
+            audio["title"] = track.title
+            if track.artists:
+                audio["artist"] = track.artist_display
+            if track.album:
+                audio["album"] = track.album
+            if track.track_number:
+                audio["tracknumber"] = str(track.track_number)
+            if cover_bytes:
+                pic = Picture()
+                pic.type = 3
+                pic.mime = "image/png" if cover_bytes.startswith(b"\x89PNG") else "image/jpeg"
+                pic.data = cover_bytes
+                audio.clear_pictures()
+                audio.add_picture(pic)
+            audio.save()
+            return True
+
+        if ext == ".opus":
+            from mutagen.oggopus import OggOpus
+
+            audio = OggOpus(str(file_path))
+            audio["title"] = track.title
+            if track.artists:
+                audio["artist"] = track.artist_display
+            if track.album:
+                audio["album"] = track.album
+            if track.track_number:
+                audio["tracknumber"] = str(track.track_number)
+            audio.save()
+            return True
+    except Exception:
+        return False
+    return False

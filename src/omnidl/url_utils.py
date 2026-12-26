@@ -1,0 +1,310 @@
+"""URL normalization, validation, platform detection, and filename sanitization."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from .errors import InvalidURLError
+from .models import DownloadMode
+
+AUDIO_ONLY_EXTENSIONS = frozenset({".mp3", ".m4a", ".wav", ".flac", ".ogg", ".opus", ".aac"})
+VIDEO_EXTENSIONS = frozenset({".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi", ".flv", ".ts", ".m3u8", ".mpd"})
+DIRECT_MEDIA_EXTENSIONS = AUDIO_ONLY_EXTENSIONS | VIDEO_EXTENSIONS
+
+AUDIO_FIRST_DOMAINS = (
+    "music.youtube.com",
+    "open.spotify.com",
+    "play.spotify.com",
+    "spotify.com",
+    "spotify.link",
+    "soundcloud.com",
+    "on.soundcloud.com",
+    "bandcamp.com",
+    "mixcloud.com",
+    "audiomack.com",
+    "deezer.com",
+    "anghami.com",
+    "play.anghami.com",
+    "music.apple.com",
+    "podcasts.apple.com",
+    "tidal.com",
+)
+
+PLATFORM_PATTERNS: list[tuple[str, tuple[str, ...]]] = [
+    ("YouTube Music", ("music.youtube.com",)),
+    ("YouTube", ("youtube.com", "youtu.be", "youtube-nocookie.com")),
+    ("TikTok", ("tiktok.com", "vm.tiktok.com", "vt.tiktok.com")),
+    ("Facebook", ("facebook.com", "fb.watch", "fb.com", "m.facebook.com")),
+    ("Instagram", ("instagram.com", "instagr.am")),
+    ("X / Twitter", ("x.com", "twitter.com", "t.co", "vxtwitter.com", "fxtwitter.com")),
+    ("Reddit", ("reddit.com", "redd.it", "v.redd.it")),
+    ("Twitch", ("twitch.tv", "clips.twitch.tv")),
+    ("Vimeo", ("vimeo.com", "player.vimeo.com")),
+    ("SoundCloud", ("soundcloud.com", "on.soundcloud.com")),
+    ("Dailymotion", ("dailymotion.com", "dai.ly")),
+    ("Bilibili", ("bilibili.com", "b23.tv")),
+    ("LinkedIn", ("linkedin.com",)),
+    ("Pinterest", ("pinterest.com", "pin.it")),
+    ("Rumble", ("rumble.com",)),
+    ("Kick", ("kick.com",)),
+    ("Threads", ("threads.net", "threads.com")),
+    ("Snapchat", ("snapchat.com",)),
+    ("Bandcamp", ("bandcamp.com",)),
+    ("Spotify", ("open.spotify.com", "play.spotify.com", "spotify.com", "spotify.link")),
+    ("Anghami", ("anghami.com", "play.anghami.com")),
+    ("Audiomack", ("audiomack.com",)),
+    ("Mixcloud", ("mixcloud.com",)),
+    ("VK", ("vk.com", "vkvideo.ru")),
+    ("Streamable", ("streamable.com",)),
+    ("Loom", ("loom.com",)),
+]
+
+_WINDOWS_FORBIDDEN_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_WINDOWS_RESERVED_NAMES = frozenset(
+    {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }
+)
+
+
+def normalize_url(raw: str) -> str:
+    """Clean and validate an input URL, allowing only http(s) schemes."""
+    cleaned = raw.strip().strip('"').strip("'").strip()
+    if not cleaned:
+        raise InvalidURLError("URL cannot be empty.", suggestion="Paste a full video URL (e.g. https://...).")
+
+    if "://" not in cleaned:
+        # Allow schemeless domains like youtube.com/watch?v=... or www.tiktok.com/...
+        if re.match(r"^[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+([/:?#].*)?$", cleaned):
+            cleaned = f"https://{cleaned}"
+        else:
+            raise InvalidURLError(
+                f"Invalid URL: '{raw}'.",
+                suggestion="Provide a valid http:// or https:// link.",
+            )
+
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() not in ("http", "https"):
+        raise InvalidURLError(
+            f"Unsupported URL scheme '{parsed.scheme}'. Only http and https are allowed.",
+            suggestion="Provide a web URL starting with https://.",
+        )
+
+    if (
+        not parsed.netloc or "." not in parsed.netloc.split(":")[0]
+    ) and parsed.hostname not in ("localhost", "127.0.0.1"):
+        raise InvalidURLError(
+            f"URL is missing a valid hostname: '{raw}'.",
+            suggestion="Check for typos in the link.",
+        )
+
+    return cleaned
+
+
+def detect_platform(url: str) -> str:
+    """Return a human-friendly platform name for the URL."""
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+
+    for platform, domains in PLATFORM_PATTERNS:
+        for domain in domains:
+            if host == domain or host.endswith(f".{domain}"):
+                return platform
+
+    if is_direct_media_url(url):
+        return "Direct Media"
+
+    return host or "Web"
+
+
+def is_direct_media_url(url: str) -> bool:
+    """Check if the URL path directly ends with a known video/audio/manifest extension."""
+    path = urlparse(url).path.lower()
+    return any(path.endswith(ext) for ext in DIRECT_MEDIA_EXTENSIONS)
+
+
+def suggest_download_mode(url: str) -> DownloadMode:
+    """Return DownloadMode.AUDIO for audio-first platforms/links, else DownloadMode.VIDEO."""
+    parsed = urlparse(url if "://" in url else f"https://{url.strip()}")
+    host = (parsed.hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+
+    for domain in AUDIO_FIRST_DOMAINS:
+        if host == domain or host.endswith(f".{domain}"):
+            return DownloadMode.AUDIO
+
+    path = parsed.path.lower()
+    if any(path.endswith(ext) for ext in AUDIO_ONLY_EXTENSIONS):
+        return DownloadMode.AUDIO
+
+    return DownloadMode.VIDEO
+
+
+def format_seconds_timestamp(seconds: float) -> str:
+    """Format seconds as MM:SS or H:MM:SS for Clip UI displays."""
+    total = max(0, int(round(seconds)))
+    hrs, rem = divmod(total, 3600)
+    mins, secs = divmod(rem, 60)
+    if hrs > 0:
+        return f"{hrs}:{mins:02d}:{secs:02d}"
+    return f"{mins:02d}:{secs:02d}"
+
+
+def has_playlist_context(url: str) -> tuple[bool, bool]:
+    """Detect whether a URL is a pure playlist or a single video inside a playlist.
+
+    Returns:
+        (is_pure_playlist, is_video_in_playlist)
+    """
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    path = parsed.path.lower().rstrip("/")
+    query = parse_qs(parsed.query)
+
+    if any(d in host for d in ("youtube.com", "youtu.be")):
+        has_list = bool(query.get("list"))
+        has_video = bool(query.get("v")) or "youtu.be" in host or "/shorts/" in path
+        if path.endswith("/playlist") and has_list:
+            return True, False
+        if has_list and has_video:
+            return False, True
+        if path.startswith(("/@", "/channel/", "/c/", "/user/")) and path.endswith(
+            ("/videos", "/shorts", "/streams")
+        ):
+            return True, False
+
+    if "soundcloud.com" in host and "/sets/" in path:
+        return True, False
+
+    if "vimeo.com" in host and ("/album/" in path or "/showcase/" in path):
+        return True, False
+
+    if "spotify.com" in host and ("/playlist/" in path or "/album/" in path):
+        return True, False
+
+    return False, False
+
+
+def to_canonical_playlist_url(url: str) -> str:
+    """Convert a YouTube watch?v=...&list=PL... link to its canonical /playlist?list=... URL.
+
+    Leaves YouTube Radio/Mix lists (RD...) and non-YouTube URLs untouched.
+    """
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if not any(d in host for d in ("youtube.com", "youtu.be")):
+        return url
+    query = parse_qs(parsed.query)
+    list_ids = query.get("list")
+    if not list_ids:
+        return url
+    list_id = list_ids[0].strip()
+    if not list_id or list_id.upper().startswith("RD"):
+        return url
+    scheme = parsed.scheme or "https"
+    base_host = "music.youtube.com" if "music.youtube.com" in host else "www.youtube.com"
+    return f"{scheme}://{base_host}/playlist?list={list_id}"
+
+
+def indices_to_playlist_items(indices: list[int]) -> str:
+    """Compress sorted 1-based indices [1, 2, 3, 5, 7, 8] into compact spec '1-3,5,7-8'."""
+    unique = sorted({i for i in indices if i >= 1})
+    if not unique:
+        return ""
+    ranges: list[str] = []
+    start = prev = unique[0]
+    for cur in unique[1:]:
+        if cur == prev + 1:
+            prev = cur
+        else:
+            ranges.append(f"{start}-{prev}" if start != prev else str(start))
+            start = prev = cur
+    ranges.append(f"{start}-{prev}" if start != prev else str(start))
+    return ",".join(ranges)
+
+
+def parse_playlist_items(spec: str, *, max_items: int | None = None) -> list[int]:
+    """Parse a yt-dlp-style playlist item spec like '1-5, 8, 10-12' into sorted 1-based indices."""
+    cleaned = spec.strip()
+    if not cleaned:
+        return []
+
+    indices: list[int] = []
+    seen: set[int] = set()
+    for part in cleaned.split(","):
+        token = part.strip()
+        if not token:
+            continue
+        if "-" in token:
+            bounds = token.split("-", 1)
+            if not (bounds[0].strip().isdigit() and bounds[1].strip().isdigit()):
+                raise ValueError(
+                    f"Invalid playlist range '{token}'. Use numbers like '1-5' or '1-3,7,10-12'."
+                )
+            start, end = int(bounds[0].strip()), int(bounds[1].strip())
+            if start < 1 or end < start:
+                raise ValueError(
+                    f"Invalid playlist range '{token}': end must be >= start >= 1."
+                )
+            upper = min(end, max_items) if max_items is not None else end
+            for idx in range(start, upper + 1):
+                if idx not in seen:
+                    seen.add(idx)
+                    indices.append(idx)
+        else:
+            if not token.isdigit():
+                raise ValueError(
+                    f"Invalid playlist item '{token}'. Use positive integers or ranges like '1-5,8'."
+                )
+            idx = int(token)
+            if idx < 1:
+                raise ValueError("Playlist item indices must start at 1.")
+            if (max_items is None or idx <= max_items) and idx not in seen:
+                seen.add(idx)
+                indices.append(idx)
+
+    if not indices and max_items is not None:
+        return []
+    return indices
+
+
+def sanitize_filename(name: str, max_length: int = 160) -> str:
+    """Sanitize a filename to be safe on Windows, macOS, and Linux."""
+    cleaned = _WINDOWS_FORBIDDEN_RE.sub("_", name)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
+    if not cleaned:
+        cleaned = "media"
+    if len(cleaned) > max_length:
+        cleaned = cleaned[:max_length].rstrip(" .")
+    stem = cleaned.split(".")[0].upper()
+    if stem in _WINDOWS_RESERVED_NAMES:
+        cleaned = f"_{cleaned}"
+    return cleaned
+
+
+def load_urls_from_file(path: Path) -> list[str]:
+    """Read URLs from a text file, ignoring empty lines and '#' comments."""
+    if not path.exists():
+        raise FileNotFoundError(f"Batch file not found: {path}")
+
+    urls: list[str] = []
+    seen: set[str] = set()
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        normalized = normalize_url(stripped)
+        if normalized not in seen:
+            seen.add(normalized)
+            urls.append(normalized)
+    return urls
