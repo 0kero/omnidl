@@ -55,15 +55,24 @@ def convert_to_audio(
     if dest == source:
         return source
 
+    tmp_dest = dest.with_name(f"{dest.stem}.omnidl_audio.{target_ext}")
     cmd = [str(ffmpeg_path), "-y", "-i", str(source), "-vn"]
     if target_ext in ("mp3", "m4a", "opus"):
         cmd.extend(["-b:a", f"{bitrate}k" if bitrate.isdigit() and bitrate != "0" else "192k"])
-    cmd.append(str(dest))
+    cmd.append(str(tmp_dest))
 
-    rc = run_cancellable_ffmpeg(cmd, cancel_event=cancel_event)
-    if rc == 0 and dest.exists():
-        source.unlink(missing_ok=True)
-        return dest
+    try:
+        rc = run_cancellable_ffmpeg(cmd, cancel_event=cancel_event)
+        if rc == 0 and tmp_dest.is_file() and tmp_dest.stat().st_size > 0:
+            _atomic_replace(tmp_dest, dest)
+            source.unlink(missing_ok=True)
+            return dest
+    except DownloadCancelledError:
+        raise
+    except Exception:
+        pass
+    finally:
+        tmp_dest.unlink(missing_ok=True)
     return source
 
 
@@ -168,9 +177,9 @@ def merge_video_and_audio(
     try:
         rc = run_cancellable_ffmpeg(cmd, cancel_event=cancel_event)
         if rc == 0 and tmp_out.is_file() and tmp_out.stat().st_size > 0:
+            _atomic_replace(tmp_out, dest)
             if dest != video_path and video_path.exists():
                 video_path.unlink(missing_ok=True)
-            _atomic_replace(tmp_out, dest)
             audio_path.unlink(missing_ok=True)
             return dest
     except DownloadCancelledError:
@@ -360,9 +369,9 @@ def ensure_whatsapp_compatible_mp4(
     try:
         rc = run_cancellable_ffmpeg(cmd, cancel_event=cancel_event)
         if rc == 0 and tmp_out.is_file() and tmp_out.stat().st_size > 0:
+            _atomic_replace(tmp_out, dest_mp4)
             if dest_mp4 != file_path and file_path.exists():
                 file_path.unlink(missing_ok=True)
-            _atomic_replace(tmp_out, dest_mp4)
             return dest_mp4
     except DownloadCancelledError:
         raise

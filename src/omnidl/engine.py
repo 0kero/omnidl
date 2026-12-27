@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import threading
 import time
@@ -80,11 +81,10 @@ def preflight_storage_check(
 ) -> None:
     """Verify output directory is creatable/writable and has reasonable free disk space."""
     target = Path(output_dir).expanduser()
+    probe_file = target / f".omnidl_write_probe_{os.getpid()}_{threading.get_ident()}"
     try:
         target.mkdir(parents=True, exist_ok=True)
-        probe_file = target / ".omnidl_write_probe"
         probe_file.write_bytes(b"")
-        probe_file.unlink(missing_ok=True)
     except OSError as exc:
         raise StorageError(
             f"Output folder is not writable: {target} ({exc})",
@@ -92,6 +92,8 @@ def preflight_storage_check(
             suggestion="Choose a writable Save To folder (e.g. Downloads\\OmniDL).",
             original_error=exc,
         ) from exc
+    finally:
+        probe_file.unlink(missing_ok=True)
 
     try:
         usage = shutil.disk_usage(target)
@@ -611,6 +613,21 @@ class DownloadEngine:
                         request.audio_format,
                         request.audio_bitrate,
                         cancel_event=cancel_event,
+                    )
+                elif (
+                    request.mode == DownloadMode.VIDEO
+                    and request.compat_mp4
+                    and ffmpeg_info.available
+                    and ffmpeg_info.ffmpeg_path
+                ):
+                    final_file = self._ensure_whatsapp_compatible_mp4(
+                        saved,
+                        ffmpeg_info.ffmpeg_path,
+                        ffmpeg_info.ffprobe_path,
+                        cancel_event=cancel_event,
+                        on_status=lambda msg: on_progress(
+                            ProgressEvent(status="postprocessing", percent=100.0, message=msg)
+                        ),
                     )
                 on_progress(
                     ProgressEvent(

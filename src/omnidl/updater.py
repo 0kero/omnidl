@@ -7,7 +7,6 @@ import importlib.metadata
 import json
 import os
 import shutil
-import ssl
 import sys
 import time
 import urllib.request
@@ -17,15 +16,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import certifi
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import SpecifierSet
 from packaging.version import InvalidVersion, Version
 from platformdirs import user_data_dir
 
 from . import __version__
+from .web_image_fallback import build_ssl_opener
 
 WEEK_SECONDS = 7 * 24 * 60 * 60
+MAX_WHEEL_BYTES = 50 * 1024 * 1024  # 50 MiB safety cap per PyPI wheel
 PYPI_URL_TEMPLATE = "https://pypi.org/pypi/{package}/json"
 PYPI_VERSION_URL_TEMPLATE = "https://pypi.org/pypi/{package}/{version}/json"
 GITHUB_REPO = "0kero/omnidl"
@@ -119,7 +119,8 @@ def get_active_gallery_dl_version() -> str:
 
 
 def is_using_overlay() -> bool:
-    return (get_overlay_dir() / "yt_dlp").is_dir()
+    overlay = get_overlay_dir()
+    return (overlay / "yt_dlp").is_dir() or (overlay / "gallery_dl").is_dir()
 
 
 def should_run_weekly_check(last_check_ts: float, *, now: float | None = None) -> bool:
@@ -186,7 +187,7 @@ def is_newer_version(latest: str, current: str) -> bool:
 
 
 def _fetch_json(url: str, *, timeout: float = 12.0) -> dict[str, Any]:
-    ssl_ctx = ssl.create_default_context(cafile=certifi.where())
+    opener = build_ssl_opener()
     req = urllib.request.Request(
         url,
         headers={
@@ -194,8 +195,8 @@ def _fetch_json(url: str, *, timeout: float = 12.0) -> dict[str, Any]:
             "Accept": "application/json",
         },
     )
-    with urllib.request.urlopen(req, timeout=timeout, context=ssl_ctx) as resp:
-        raw = resp.read().decode("utf-8")
+    with opener.open(req, timeout=timeout) as resp:
+        raw = resp.read(4 * 1024 * 1024).decode("utf-8", errors="replace")
     data = json.loads(raw)
     if not isinstance(data, dict):
         raise ValueError("Unexpected PyPI response format")
@@ -353,24 +354,37 @@ def _download_and_verify_wheel(
     dest_file: Path,
     *,
     timeout: float = 45.0,
+    max_bytes: int = MAX_WHEEL_BYTES,
 ) -> None:
-    ssl_ctx = ssl.create_default_context(cafile=certifi.where())
+    if not artifact.url.lower().startswith("https://"):
+        raise ValueError(f"Refusing to download wheel from non-HTTPS URL: {artifact.url}")
+    opener = build_ssl_opener()
     req = urllib.request.Request(artifact.url, headers={"User-Agent": UPDATER_USER_AGENT})
+    tmp_file = dest_file.with_suffix(dest_file.suffix + ".part")
     hasher = hashlib.sha256()
-    with urllib.request.urlopen(req, timeout=timeout, context=ssl_ctx) as resp, dest_file.open("wb") as fh:
-        while True:
-            chunk = resp.read(64 * 1024)
-            if not chunk:
-                break
-            fh.write(chunk)
-            hasher.update(chunk)
-    actual_sha = hasher.hexdigest().lower()
-    if actual_sha != artifact.sha256.lower():
-        dest_file.unlink(missing_ok=True)
-        raise ValueError(
-            f"SHA-256 checksum mismatch for {artifact.package} "
-            f"(expected {artifact.sha256[:12]}..., got {actual_sha[:12]}...)."
-        )
+    written = 0
+    try:
+        with opener.open(req, timeout=timeout) as resp, tmp_file.open("wb") as fh:
+            while True:
+                chunk = resp.read(64 * 1024)
+                if not chunk:
+                    break
+                written += len(chunk)
+                if max_bytes > 0 and written > max_bytes:
+                    raise ValueError(
+                        f"Wheel archive for {artifact.package} exceeds maximum allowed size ({max_bytes} bytes)."
+                    )
+                fh.write(chunk)
+                hasher.update(chunk)
+        actual_sha = hasher.hexdigest().lower()
+        if actual_sha != artifact.sha256.lower():
+            raise ValueError(
+                f"SHA-256 checksum mismatch for {artifact.package} "
+                f"(expected {artifact.sha256[:12]}..., got {actual_sha[:12]}...)."
+            )
+        tmp_file.replace(dest_file)
+    finally:
+        tmp_file.unlink(missing_ok=True)
 
 
 def _safe_extract_wheel(wheel_path: Path, target_dir: Path) -> None:
@@ -436,9 +450,10 @@ def install_update(
 
     data_dir = get_data_dir()
     overlay_dir = get_overlay_dir()
-    staging_dir = data_dir / f".engine_staging_{int(time.time())}"
-    backup_dir = data_dir / f".engine_backup_{int(time.time())}"
-    wheels_dir = data_dir / ".wheels_tmp"
+    stamp = time.time_ns()
+    staging_dir = data_dir / f".engine_staging_{stamp}"
+    backup_dir = data_dir / f".engine_backup_{stamp}"
+    wheels_dir = data_dir / f".wheels_tmp_{stamp}"
 
     try:
         staging_dir.mkdir(parents=True, exist_ok=True)
@@ -568,14 +583,26 @@ def check_for_app_update(
         published_at = str(payload.get("published_at") or "")
 
         download_url = ""
+        best_rank = -1
         for asset in payload.get("assets") or []:
             if not isinstance(asset, dict):
                 continue
             name = str(asset.get("name") or "").lower()
             dl = str(asset.get("browser_download_url") or "")
-            if dl and ("windows" in name or name.endswith((".zip", ".exe"))):
+            if not dl:
+                continue
+            rank = -1
+            if "setup" in name and name.endswith(".exe"):
+                rank = 3
+            elif name.endswith(".exe"):
+                rank = 2
+            elif "windows" in name and name.endswith(".zip"):
+                rank = 1
+            elif name.endswith(".zip"):
+                rank = 0
+            if rank > best_rank:
+                best_rank = rank
                 download_url = dl
-                break
 
         return AppUpdateCheckResult(
             current_version=clean_current,

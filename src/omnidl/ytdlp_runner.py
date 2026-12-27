@@ -18,6 +18,7 @@ from .models import DownloadMode, DownloadRequest, DownloadResult, ProgressEvent
 from .probe_service import SilentYtdlpLogger, extract_output_paths
 from .subtitle_service import is_subtitle_error, prepare_smart_subtitles
 from .url_utils import has_playlist_context, to_canonical_playlist_url
+from .web_image_fallback import snapshot_existing_files
 
 
 def run_ytdlp_download(
@@ -76,16 +77,7 @@ def run_ytdlp_download(
 
     # Snapshot pre-existing files so cancellation NEVER deletes previously completed downloads
     out_dir = Path(effective_request.output_dir).expanduser()
-    existing_files: set[str] = set()
-    if out_dir.is_dir():
-        try:
-            existing_files = {
-                os.path.normcase(str(p.resolve()))
-                for p in out_dir.rglob("*")
-                if p.is_file()
-            }
-        except OSError:
-            existing_files = set()
+    existing_files = snapshot_existing_files(out_dir)
 
     def _cleanup_cancelled_files() -> None:
         candidates: set[Path] = set(tracked_paths)
@@ -240,6 +232,8 @@ def run_ytdlp_download(
                 if p.exists() and p not in dedup:
                     dedup.append(p)
             files = list(reversed(dedup))
+        for fpath in files:
+            _track_file(str(fpath))
 
         if effective_allow_playlist and not files and logger.errors:
             last_err = logger.errors[-1]

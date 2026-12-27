@@ -159,40 +159,19 @@ def estimate_download_size(
     # Audio-only estimation
     if mode == DownloadMode.AUDIO:
         eff_dur = (duration * scale) if (duration and duration > 0) else None
-        if audio_format == AudioFormat.WAV and eff_dur:
-            est = int(1411.2 * 1000.0 / 8.0 * eff_dur)
-            return SizeEstimate(
-                est,
-                False,
-                format_size_bytes(est, exact=False),
-                f"WAV uncompressed (16-bit PCM){clip_suffix}",
+        if eff_dur and audio_format != AudioFormat.BEST:
+            est, _tag = _estimate_audio_bytes_for_duration(
+                eff_dur, audio_format, audio_bitrate, item_count=1
             )
-        if audio_format == AudioFormat.FLAC and eff_dur:
-            est = int(850.0 * 1000.0 / 8.0 * eff_dur) + 150_000
-            return SizeEstimate(
-                est,
-                False,
-                format_size_bytes(est, exact=False),
-                f"FLAC lossless (approx){clip_suffix}",
-            )
-        if audio_format in (AudioFormat.MP3, AudioFormat.M4A, AudioFormat.OPUS) and eff_dur:
-            if audio_bitrate.isdigit() and int(audio_bitrate) > 0:
-                kbps = int(audio_bitrate)
-                est = int(kbps * 1000.0 / 8.0 * eff_dur) + 150_000
-                return SizeEstimate(
-                    est,
-                    False,
-                    format_size_bytes(est, exact=False),
-                    f"{audio_format.value.upper()} @ {kbps} kbps{clip_suffix}",
-                )
-            # Best VBR (~240 kbps average)
-            est = int(240.0 * 1000.0 / 8.0 * eff_dur) + 150_000
-            return SizeEstimate(
-                est,
-                False,
-                format_size_bytes(est, exact=False),
-                f"{audio_format.value.upper()} Best VBR{clip_suffix}",
-            )
+            if audio_format == AudioFormat.WAV:
+                detail = f"WAV uncompressed (16-bit PCM){clip_suffix}"
+            elif audio_format == AudioFormat.FLAC:
+                detail = f"FLAC lossless (approx){clip_suffix}"
+            elif audio_bitrate.isdigit() and int(audio_bitrate) > 0:
+                detail = f"{audio_format.value.upper()} @ {int(audio_bitrate)} kbps{clip_suffix}"
+            else:
+                detail = f"{audio_format.value.upper()} Best VBR{clip_suffix}"
+            return SizeEstimate(est, False, format_size_bytes(est, exact=False), detail)
 
         best_audio = _pick_best_audio(info.formats, prefer_m4a=(audio_format == AudioFormat.M4A))
         if best_audio is not None:

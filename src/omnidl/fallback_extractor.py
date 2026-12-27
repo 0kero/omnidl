@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-import ssl
 import threading
 import time
 import urllib.request
@@ -13,12 +12,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
-import certifi
 from bs4 import BeautifulSoup
 
 from .errors import DownloadCancelledError
 from .models import ProgressEvent
 from .url_utils import is_direct_media_url, sanitize_filename
+from .web_image_fallback import build_ssl_opener
 
 DEFAULT_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -171,12 +170,7 @@ def fetch_and_extract_fallback(
         stem = Path(urlparse(url).path).stem or "media"
         return FallbackMedia(page_url=url, title=stem, candidates=[url])
 
-    ssl_ctx = ssl.create_default_context(cafile=certifi.where())
-    handlers: list[urllib.request.BaseHandler] = [urllib.request.HTTPSHandler(context=ssl_ctx)]
-    if proxy:
-        handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
-
-    opener = urllib.request.build_opener(*handlers)
+    opener = build_ssl_opener(proxy)
     req = urllib.request.Request(
         url,
         headers={
@@ -225,6 +219,9 @@ def download_direct_stream(
     cancel_event: threading.Event | None = None,
 ) -> Path:
     """Stream a direct media URL to disk with progress reporting, speed/ETA, and cancellation."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise DownloadCancelledError("Download cancelled by user.")
+
     output_dir.mkdir(parents=True, exist_ok=True)
     ext = Path(urlparse(media_url).path).suffix.lower()
     if not ext or len(ext) > 6:
@@ -232,11 +229,7 @@ def download_direct_stream(
     safe_name = sanitize_filename(title)
     dest = _resolve_unique_path(output_dir / f"{safe_name}{ext}", overwrite=overwrite)
 
-    ssl_ctx = ssl.create_default_context(cafile=certifi.where())
-    handlers: list[urllib.request.BaseHandler] = [urllib.request.HTTPSHandler(context=ssl_ctx)]
-    if proxy:
-        handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
-    opener = urllib.request.build_opener(*handlers)
+    opener = build_ssl_opener(proxy)
 
     headers = {"User-Agent": DEFAULT_USER_AGENT}
     if referer:

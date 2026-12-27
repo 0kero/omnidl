@@ -83,6 +83,7 @@ def run_spotify_download(
     cover_cache: dict[str, bytes | None] = {}
     saved_files: list[Path] = []
     failed_tracks: list[str] = []
+    skipped_tracks = 0
     last_download_error: OmniDLError | None = None
     total_tracks = len(tracks)
 
@@ -188,10 +189,30 @@ def run_spotify_download(
                         cover_bytes=cover_bytes if request.embed_thumbnail else None,
                     )
                 saved_files.append(file_path)
+        elif isinstance(out, DownloadResult) and out.success and out.skipped:
+            skipped_tracks += 1
         else:
             failed_tracks.append(f"{track.display_name} (download failed)")
 
     if not saved_files:
+        if skipped_tracks > 0 and not failed_tracks:
+            on_progress(
+                ProgressEvent(
+                    status="finished",
+                    percent=100.0,
+                    message=f"All {skipped_tracks} Spotify track(s) already in archive (skipped).",
+                )
+            )
+            return DownloadResult(
+                success=True,
+                url=url,
+                mode=DownloadMode.AUDIO,
+                platform="Spotify",
+                title=collection.title,
+                extractor_used="omnidl-spotify+youtube",
+                elapsed_seconds=time.monotonic() - started,
+                skipped=True,
+            )
         if last_download_error is not None:
             return failure_result_fn(url, request, "Spotify", started, last_download_error)
         return DownloadResult(
