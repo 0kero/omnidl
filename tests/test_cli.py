@@ -145,7 +145,7 @@ def test_cli_config_strict_validation_matrix(
             "--set",
             "theme=light",
             "--set",
-            "palette=sage",
+            "palette=indigo",
             "--set",
             "cookies_from_browser=firefox",
             "--set",
@@ -166,7 +166,7 @@ def test_cli_config_strict_validation_matrix(
     assert cfg.default_proxy == "socks5://127.0.0.1:1080"
     assert cfg.default_subtitle_langs == ["en", "ar"]
     assert cfg.theme == "light"
-    assert cfg.palette == "sage"
+    assert cfg.palette == "indigo"
     assert cfg.cookies_from_browser == "firefox"
     assert cfg.sponsorblock == "mark"
     assert cfg.concurrent_fragments == 6

@@ -217,3 +217,42 @@ def test_windows_installer_and_webui_app_path_helpers(
     monkeypatch.setattr(webui_app.sys, "_MEIPASS", str(fake_meipass), raising=False)
     assert webui_app._resolve_webui_static_dir() == fake_meipass / "omnidl" / "webui" / "static"
     assert webui_app._resolve_icon_path() == fake_meipass / "assets" / "omnidl.ico"
+
+
+def test_css_and_html_integrity_and_single_graphite_indigo_theme(tmp_path: Path) -> None:
+    import json
+    import re
+
+    from omnidl.config import load_config
+
+    css = (STATIC_DIR / "styles.css").read_text(encoding="utf-8")
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    js = "\n".join(p.read_text(encoding="utf-8") for p in STATIC_DIR.glob("*.js"))
+    corpus = html + "\n" + js
+
+    # 1. Zero unused CSS custom properties and zero dead CSS classes
+    defined_vars = set(re.findall(r"(--[a-z0-9-]+)\s*:", css))
+    used_vars = set(re.findall(r"var\((--[a-z0-9-]+)", css))
+    assert defined_vars - used_vars == set()
+
+    css_no_colors = re.sub(r"rgba?\([^)]*\)", "", css)
+    classes = set(re.findall(r"\.([a-zA-Z_][a-zA-Z0-9_-]*)", css_no_colors))
+    unused_classes = [c for c in sorted(classes) if not re.search(rf"\b{re.escape(c)}\b", corpus)]
+    assert unused_classes == []
+
+    # 2. Zero duplicate HTML IDs and every <button> explicitly sets type=
+    ids = re.findall(r'id="([^"]+)"', html)
+    assert len(ids) == len(set(ids))
+    assert re.findall(r"<button(?![^>]*\btype=)", html) == []
+
+    # 3. Single Graphite Indigo theme only (no removed nordic/sage/onyx selectors or picker)
+    for removed in ("nordic", "sage", "onyx", "data-palette", "paletteGrid"):
+        assert removed not in css
+        assert removed not in html
+
+    # 4. Legacy config.json with removed palette migrates cleanly to "indigo"
+    legacy_cfg = tmp_path / "config.json"
+    legacy_cfg.write_text(json.dumps({"theme": "dark", "palette": "onyx"}), encoding="utf-8")
+    loaded = load_config(legacy_cfg)
+    assert loaded.palette == "indigo"
+

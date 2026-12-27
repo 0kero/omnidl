@@ -96,10 +96,11 @@ def test_webui_bridge_bootstrap_inspect_estimate_theme_and_queue(
     assert t_res["theme"] == "light"
     assert bridge.get_settings()["settings"]["theme"] == "light"
 
+    # Legacy palette callers normalize cleanly to Graphite Indigo ("indigo")
     p_res = bridge.set_palette("onyx")
     assert p_res["ok"] is True
-    assert p_res["palette"] == "onyx"
-    assert bridge.get_settings()["settings"]["palette"] == "onyx"
+    assert p_res["palette"] == "indigo"
+    assert bridge.get_settings()["settings"]["palette"] == "indigo"
 
     # Inspect + cache hit + size estimation + smart subtitle availability
     url = "https://www.youtube.com/watch?v=SampleVid01"
@@ -235,7 +236,7 @@ def test_webui_bridge_cookies_reset_probe_cache_and_settings_validation(
             "default_rate_limit": "5M",
             "default_proxy": "socks5://127.0.0.1:1080",
             "concurrent_fragments": 6,
-            "palette": "sage",
+            "palette": "indigo",
             "theme": "dark",
             "default_subtitles": True,
             "default_subtitle_langs": ["en", "ar", "fr"],
@@ -243,7 +244,7 @@ def test_webui_bridge_cookies_reset_probe_cache_and_settings_validation(
     )
     assert valid_upd["ok"] is True
     assert valid_upd["settings"]["default_rate_limit"] == "5M"
-    assert valid_upd["settings"]["palette"] == "sage"
+    assert valid_upd["settings"]["palette"] == "indigo"
     assert valid_upd["settings"]["default_subtitles"] is True
     assert valid_upd["settings"]["default_subtitle_langs"] == ["en", "ar", "fr"]
 
@@ -347,7 +348,7 @@ def test_webui_helpers_validation_open_path_and_win32_wrappers(
         types.SimpleNamespace(user32=_FakeUser32(), dwmapi=_FakeDwmapi()),
         raising=False,
     )
-    assert helpers.apply_windows_titlebar_theme("OmniDL", dark=False, palette="sage") is True
+    assert helpers.apply_windows_titlebar_theme("OmniDL", dark=False, palette="indigo") is True
     assert 20 in dwm_calls and 35 in dwm_calls
     assert helpers.apply_windows_window_icon("OmniDL", ico) is True
     assert send_calls == [0, 1]
