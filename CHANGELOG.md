@@ -2,6 +2,39 @@
 
 All notable changes to **OmniDL** are documented in this file.
 
+## [3.5.0] — 2026-12-27 (Full-Codebase Engineering Audit, Security Hardening & Stable Release)
+### Security & Privacy Hardening
+- **Traceback-Safe Privacy Log Redaction (`logging_setup.py`)**: Added `_PrivacyRedactingFormatter` so secrets, proxy credentials, session tokens (`ds_user_id`, `client_secret`, `api_key`, `Cookie:`), and Windows/POSIX `cookies.txt` paths (including paths with spaces or forward slashes) are redacted across both log messages **and** formatted exception tracebacks.
+- **Strict Host & Redirect Guards (`web_image_fallback.py`, `spotify_resolver.py`, `url_utils.py`, `utils.js`, `webui/bridge.py`)**:
+  - Unified `build_ssl_opener()` with `_HttpOnlyRedirectHandler` (blocking non-HTTP/HTTPS redirect schemes) and 100 MiB direct image cap across gallery fallback, Instagram public extraction, Spotify metadata, and Deno runtime downloads.
+  - Enforced strict `https://api.spotify.com` host verification before attaching Spotify Bearer tokens.
+  - Replaced substring domain checks with strict domain suffix matching (`_host_matches` / `hostMatches`) across Python and JS to block lookalike domains (`notyoutube.com`, `myinstagram.com`, etc.).
+  - Hardened `open_external_url` (`urlparse` scheme + netloc validation), updater wheel downloads (HTTPS-only + 50 MiB cap + atomic `.part`), and legacy `queue.db` proxy credential stripping on deserialize.
+
+### Reliability & Bug Fixes
+- **Atomic File-Replace Safety (`media_processor.py`, `web_image_fallback.py`, `history.py`, `updater.py`)**:
+  - Fixed merge and WhatsApp MP4 replacement ordering so atomic replace completes **before** deleting source files, and made `convert_to_audio` and `convert_image_file` fully atomic with size validation and non-clobbering unique filenames.
+  - Made `HistoryStore.export_entries()` atomic (temp file + replace), added malformed-JSON row resilience, and escaped SQL `LIKE` wildcards (`%`, `_`, `\`) for literal history searches.
+  - Added `time.time_ns()` staging directories in `updater.py` and fixed `is_using_overlay()` to detect `gallery_dl`-only overlays.
+- **Error Classification & Validation Parity (`errors.py`, `format_selector.py`, `models.py`, `utils.js`, `service.py`, `config.py`, `cli.py`)**:
+  - Eliminated false-positive error classifications on bare `"429"` (19-digit Instagram media IDs), `"drm"`, and `"ssl"`, and added `gallery-dl` `404 Not Found` / `410 Gone` mapping to `UnavailableMediaError`.
+  - Fixed `parse_rate_limit("0" / "0M")` rejecting `<= 0` with `ValueError` instead of throttling to `1 B/s`.
+  - Hardened `parse_timestamp_to_seconds` (Python), `parseTimestamp` (JS), and `ClipRange` against negative components, `>= 60` minutes/seconds, and `NaN`/`Infinity`.
+  - Added full validation parity across `service.update_settings()` and `cli.py _cmd_config`, plus self-healing normalization in `UserConfig.__post_init__`.
+- **Queue, Gallery, Spotify & Engine Polish (`queue_manager.py`, `gallery_engine.py`, `spotify_pipeline.py`, `probe_service.py`, `ffmpeg_resolver.py`, `doctor.py`)**:
+  - Batched `QueueManager.add_many()` into a single SQLite persistence transaction (instead of `N` full table rewrites) and guarded `Path.resolve()` against `OSError`.
+  - Extracted `_download_instagram_public_album` (fixing cancel cleanup and `Audio Only` `IndexError`), guaranteed `gdl.config.clear()` in `finally`, and fixed DASH `.m4a` `playlist_items` indexing.
+  - Prevented archive-skipped Spotify tracks from being misreported as failed, avoided false 100-track warnings on exact-100 playlists, and prevented duplicate probes on failed image-first URLs.
+  - Added thread-safe `PATH` lock + `.is_file()` checks in `ffmpeg_resolver.py` and added **Pillow (`PIL`)** diagnostics to `omnidl doctor`.
+
+### UI, UX & Packaging Polish
+- **Unified Graphite Indigo Design System (`styles.css`, `index.html`, `app.js`, `tabs_ui.js`, `state.js`)**:
+  - Streamlined the Desktop WebUI to **Graphite Indigo** (Dark & Light) as OmniDL's single signature theme (removing ~250 lines of dead CSS and auto-migrating legacy saved palettes cleanly), added `:focus-visible` keyboard focus rings, thin scrollbars, ARIA labels/live regions, and explicit `type="button"` on all static and dynamic buttons.
+  - Preserved saved `default_quality` when short-video Auto-Best triggers, fixed URL-clear state reset (`lastInspectUrl` & `autoBestApplied`), and preserved active inspected media when saving Settings.
+  - Hardened PowerShell single-quote escaping in `build_desktop.py`, added UTF-8 `chcp 65001` in `uninstall_omnidl.cmd`, and expanded CI & automated test coverage to **220+ tests (~89% total coverage)** with zero warnings and strict Ruff lint enforcement.
+
+---
+
 ## [3.2.0] — 2026-12-26 (Universal Image & Gallery Engine, 3rd Image Mode & Full Codebase Cleanup)
 ### Added
 - **Universal Image & Gallery Engine (`gallery_engine.py`, powered by `gallery-dl` + Direct/OpenGraph Fallback)**:
@@ -169,6 +202,7 @@ All notable changes to **OmniDL** are documented in this file.
 - Spotify Track/Album/Public Playlist metadata matching + Mutagen tagging, and Instagram photo/carousel fallback via `curl-cffi`.
 - Standalone Windows Desktop executable (`OmniDL.exe`) with bundled FFmpeg/FFprobe and Arabic keyboard `Ctrl+A/C/V/X/Z` shortcut fix.
 
+[3.5.0]: https://github.com/0kero/omnidl/compare/v3.2.0...v3.5.0
 [3.2.0]: https://github.com/0kero/omnidl/compare/v3.1.0...v3.2.0
 [3.1.1]: https://github.com/0kero/omnidl/commit/9ae9ca9
 [3.1.0]: https://github.com/0kero/omnidl/compare/v3.0.1...v3.1.0
