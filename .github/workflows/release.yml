@@ -84,7 +84,7 @@ jobs:
         run: |
           $tag = "${{ github.ref_name }}"
           if (-not $tag -or $tag -eq "main") {
-            $pyVer = python -c "import re; m=re.search(r'version\s*=\s*\"([^\"]+)\"', open('pyproject.toml').read()); print(m.group(1))"
+            $pyVer = python -c "import omnidl; print(omnidl.__version__)"
             $tag = "v$pyVer-dev"
           }
           $ver = $tag.TrimStart("v")
