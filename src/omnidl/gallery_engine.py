@@ -9,10 +9,7 @@ and generic OpenGraph webpage images.
 from __future__ import annotations
 
 import logging
-import mimetypes
-import os
 import re
-import ssl
 import threading
 import time
 import urllib.request
@@ -20,10 +17,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import urljoin, urlparse
-
-import certifi
-from bs4 import BeautifulSoup
 
 from .errors import (
     AuthenticationRequiredError,
@@ -64,25 +57,26 @@ from .url_utils import (
     parse_playlist_items,
     sanitize_filename,
 )
+from .web_image_fallback import (
+    BROWSER_UA as _BROWSER_UA,
+)
+from .web_image_fallback import (
+    build_ssl_opener as _build_ssl_opener,
+)
+from .web_image_fallback import (
+    cleanup_new_files as _cleanup_new_files,
+)
+from .web_image_fallback import (
+    convert_image_file,
+    download_single_direct_image,
+    extract_web_page_images,
+)
+from .web_image_fallback import (
+    snapshot_existing_files as _snapshot_existing_files,
+)
 
 _LOGGER = logging.getLogger("omnidl.gallery")
 _GALLERY_LOCK = threading.RLock()
-
-_BROWSER_UA = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-)
-
-_IMAGE_MIME_TO_EXT: dict[str, str] = {
-    "image/jpeg": ".jpg",
-    "image/jpg": ".jpg",
-    "image/png": ".png",
-    "image/webp": ".webp",
-    "image/gif": ".gif",
-    "image/bmp": ".bmp",
-    "image/avif": ".avif",
-    "image/tiff": ".tiff",
-}
 
 _PROBE_MAX_ITEMS = 200
 _VIDEO_EXTS = frozenset({"mp4", "webm", "mov", "mkv", "m4v"})
@@ -118,6 +112,44 @@ class _GalleryLogCapture(logging.Handler):
             self.errors.append(msg)
         elif record.levelno >= logging.WARNING:
             self.warnings.append(msg)
+
+
+def _extract_web_page_images(
+    url: str,
+    *,
+    proxy: str | None = None,
+    timeout: float = 15.0,
+) -> tuple[str, list[str]]:
+    return extract_web_page_images(
+        url,
+        proxy=proxy,
+        timeout=timeout,
+        opener_factory=_build_ssl_opener,
+    )
+
+
+def _download_single_direct_image(
+    img_url: str,
+    dest_dir: Path,
+    stem: str,
+    *,
+    referer: str | None = None,
+    proxy: str | None = None,
+    overwrite: bool = False,
+    image_format: ImageFormat = ImageFormat.ORIGINAL,
+    cancel_event: threading.Event | None = None,
+) -> Path:
+    return download_single_direct_image(
+        img_url,
+        dest_dir,
+        stem,
+        referer=referer,
+        proxy=proxy,
+        overwrite=overwrite,
+        image_format=image_format,
+        cancel_event=cancel_event,
+        opener_factory=_build_ssl_opener,
+    )
 
 
 def _import_gallery_dl() -> Any:
@@ -176,7 +208,6 @@ def _configure_gallery_dl(
     cfg.set(("extractor", "instagram"), "include", "posts,reels,stories,highlights")
 
     if cookies_from_browser:
-        # Clear cached browser cookies so newly logged-in sessions are always picked up
         cache = getattr(getattr(gdl.extractor, "common", None), "CACHE_COOKIES", None)
         if isinstance(cache, dict):
             cache.clear()
@@ -251,218 +282,14 @@ def _build_clean_item_stem(
     return candidate
 
 
-def convert_image_file(path: Path, target_format: ImageFormat) -> Path:
-    """Convert a downloaded image file to JPG/PNG/WEBP using Pillow (no-op for ORIGINAL or videos)."""
-    if target_format == ImageFormat.ORIGINAL or not path.is_file():
-        return path
-
-    ext = path.suffix.lower()
-    if ext not in IMAGE_EXTENSIONS:
-        return path
-
-    target_ext = f".{target_format.value}"
-    if ext == target_ext or (target_format == ImageFormat.JPG and ext in (".jpg", ".jpeg")):
-        return path
-
-    try:
-        from PIL import Image
-
-        dest_path = path.with_suffix(target_ext)
-        if dest_path == path:
-            return path
-        with Image.open(path) as img:
-            save_kwargs: dict[str, Any] = {}
-            out_img = img
-            if target_format == ImageFormat.JPG:
-                if img.mode in ("RGBA", "LA", "P"):
-                    bg = Image.new("RGB", img.size, (255, 255, 255))
-                    rgba = img.convert("RGBA")
-                    bg.paste(rgba, mask=rgba.split()[-1])
-                    out_img = bg
-                elif img.mode != "RGB":
-                    out_img = img.convert("RGB")
-                save_kwargs = {"quality": 95, "subsampling": 0, "optimize": True}
-                pil_fmt = "JPEG"
-            elif target_format == ImageFormat.PNG:
-                pil_fmt = "PNG"
-                save_kwargs = {"optimize": True}
-            else:
-                pil_fmt = "WEBP"
-                save_kwargs = {"quality": 92, "method": 4}
-
-            out_img.save(dest_path, format=pil_fmt, **save_kwargs)
-
-        if dest_path.is_file() and dest_path.stat().st_size > 0:
-            path.unlink(missing_ok=True)
-            return dest_path
-    except Exception as exc:
-        _LOGGER.debug("Image conversion to %s skipped for %s: %s", target_format.value, path.name, exc)
-    return path
-
-
-def _snapshot_existing_files(root: Path) -> set[str]:
-    if not root.is_dir():
-        return set()
-    try:
-        return {os.path.normcase(str(p.resolve())) for p in root.rglob("*") if p.is_file()}
-    except OSError:
-        return set()
-
-
-def _cleanup_new_files(paths: list[Path], existing_snapshot: set[str]) -> None:
-    for p in paths:
-        try:
-            if os.path.normcase(str(p.resolve())) in existing_snapshot:
-                continue
-            if p.is_file():
-                p.unlink(missing_ok=True)
-        except OSError:
-            pass
-
-
-def _build_ssl_opener(proxy: str | None = None) -> urllib.request.OpenerDirector:
-    handlers: list[Any] = [
-        urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=certifi.where()))
-    ]
-    if proxy:
-        handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
-    return urllib.request.build_opener(*handlers)
-
-
-def _guess_image_ext(url: str, content_type: str = "") -> str:
-    ct = content_type.split(";", 1)[0].strip().lower()
-    if ct in _IMAGE_MIME_TO_EXT:
-        return _IMAGE_MIME_TO_EXT[ct]
-    path_ext = Path(urlparse(url).path).suffix.lower()
-    if path_ext in IMAGE_EXTENSIONS:
-        return ".jpg" if path_ext == ".jpeg" else path_ext
-    guessed = mimetypes.guess_extension(ct) if ct else None
-    if guessed and guessed.lower() in IMAGE_EXTENSIONS:
-        return ".jpg" if guessed.lower() == ".jpeg" else guessed.lower()
-    return ".jpg"
-
-
-def _extract_web_page_images(
-    url: str,
-    *,
-    proxy: str | None = None,
-    timeout: float = 15.0,
-) -> tuple[str, list[str]]:
-    """Extract high-priority image URLs from a direct image URL or a generic webpage (og:image / img)."""
-    if is_direct_image_url(url):
-        stem = sanitize_filename(Path(urlparse(url).path).stem or "image", max_length=90)
-        return stem, [url]
-
-    opener = _build_ssl_opener(proxy)
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": _BROWSER_UA,
-            "Accept": "text/html,application/xhtml+xml,image/*;q=0.9,*/*;q=0.8",
-        },
-    )
-    with opener.open(req, timeout=timeout) as resp:
-        content_type = str(resp.headers.get("Content-Type") or "").lower()
-        final_url = resp.geturl() or url
-        if content_type.startswith("image/"):
-            stem = sanitize_filename(Path(urlparse(final_url).path).stem or "image", max_length=90)
-            return stem, [final_url]
-        html = resp.read(2 * 1024 * 1024).decode("utf-8", errors="replace")
-
-    soup = BeautifulSoup(html, "html.parser")
-    page_title = ""
-    if soup.title and soup.title.string:
-        page_title = soup.title.string.strip()
-    og_title = soup.find("meta", attrs={"property": "og:title"})
-    if og_title and og_title.get("content"):
-        page_title = str(og_title["content"]).strip()
-    title = sanitize_filename(page_title or detect_platform(url), max_length=100)
-
-    found: list[str] = []
-    seen: set[str] = set()
-
-    def _add(raw_src: Any) -> None:
-        if not isinstance(raw_src, str):
-            return
-        src = raw_src.strip()
-        if not src or src.startswith(("data:", "javascript:", "blob:")):
-            return
-        abs_url = urljoin(final_url, src)
-        parsed = urlparse(abs_url)
-        if parsed.scheme not in ("http", "https"):
-            return
-        if parsed.path.lower().endswith((".svg", ".ico")):
-            return
-        if abs_url not in seen:
-            seen.add(abs_url)
-            found.append(abs_url)
-
-    for attr_name, attr_vals in (
-        ("property", ("og:image:secure_url", "og:image", "og:image:url")),
-        ("name", ("twitter:image:src", "twitter:image")),
-    ):
-        for val in attr_vals:
-            for meta in soup.find_all("meta", attrs={attr_name: val}):
-                _add(meta.get("content"))
-
-    if not found:
-        for img in soup.find_all("img"):
-            src = img.get("data-src") or img.get("src") or ""
-            w = str(img.get("width") or "").strip()
-            h = str(img.get("height") or "").strip()
-            if (w.isdigit() and int(w) < 120) or (h.isdigit() and int(h) < 120):
-                continue
-            _add(src)
-            if len(found) >= 25:
-                break
-
-    return title, found
-
-
-def _download_single_direct_image(
-    img_url: str,
-    dest_dir: Path,
-    stem: str,
-    *,
-    referer: str | None = None,
-    proxy: str | None = None,
-    overwrite: bool = False,
-    image_format: ImageFormat = ImageFormat.ORIGINAL,
-    cancel_event: threading.Event | None = None,
-) -> Path:
-    if cancel_event is not None and cancel_event.is_set():
-        raise DownloadCancelledError("Download cancelled by user.")
-
-    opener = _build_ssl_opener(proxy)
-    headers = {"User-Agent": _BROWSER_UA, "Accept": "image/*,*/*;q=0.8"}
-    if referer:
-        headers["Referer"] = referer
-
-    req = urllib.request.Request(img_url, headers=headers)
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    with opener.open(req, timeout=25.0) as resp:
-        ct = str(resp.headers.get("Content-Type") or "")
-        ext = _guess_image_ext(resp.geturl() or img_url, ct)
-        out_path = dest_dir / f"{sanitize_filename(stem, max_length=120)}{ext}"
-        if out_path.exists() and not overwrite:
-            return convert_image_file(out_path, image_format)
-
-        tmp_path = out_path.with_suffix(f"{ext}.part")
-        try:
-            with tmp_path.open("wb") as fh:
-                while True:
-                    if cancel_event is not None and cancel_event.is_set():
-                        raise DownloadCancelledError("Download cancelled by user.")
-                    chunk = resp.read(64 * 1024)
-                    if not chunk:
-                        break
-                    fh.write(chunk)
-            tmp_path.replace(out_path)
-        except Exception:
-            tmp_path.unlink(missing_ok=True)
-            raise
-
-    return convert_image_file(out_path, image_format)
+def _resolve_result_mode(requested_mode: DownloadMode, files: list[Path]) -> DownloadMode:
+    if requested_mode == DownloadMode.AUDIO:
+        return DownloadMode.AUDIO
+    has_video = any(p.suffix.lower().lstrip(".") in _VIDEO_EXTS for p in files)
+    has_image = any(p.suffix.lower() in IMAGE_EXTENSIONS for p in files)
+    if has_video and not has_image:
+        return DownloadMode.VIDEO
+    return DownloadMode.IMAGE
 
 
 def _public_ig_album_to_media_info(url: str, album: PublicInstagramAlbum) -> MediaInfo | None:
@@ -553,7 +380,6 @@ def _postprocess_gallery_files(
                 )
                 audio_out.append(converted)
             elif fpath.is_file() and fpath.suffix.lower() in IMAGE_EXTENSIONS:
-                # Photo-only story slides have no audio track; remove temp photo in Audio Only mode
                 fpath.unlink(missing_ok=True)
         return audio_out
 
@@ -580,6 +406,199 @@ def _postprocess_gallery_files(
     return out
 
 
+def _finalize_downloaded_files(
+    files: list[Path],
+    *,
+    request: DownloadRequest,
+    url: str,
+    platform: str,
+    title: str,
+    extractor_used: str,
+    t0: float,
+    ffmpeg_info: FFmpegInfo | None,
+    emit: Callable[[ProgressEvent], None],
+    cancel_event: threading.Event | None,
+    finished_msg: str,
+) -> DownloadResult:
+    """Shared postprocessing and DownloadResult builder for Tier-1 and Public IG downloads."""
+    if request.mode == DownloadMode.AUDIO and (
+        ffmpeg_info is None or not ffmpeg_info.available or not ffmpeg_info.ffmpeg_path
+    ):
+        return DownloadResult(
+            success=False,
+            url=url,
+            mode=DownloadMode.AUDIO,
+            platform=platform,
+            extractor_used=extractor_used,
+            elapsed_seconds=time.monotonic() - t0,
+            error_category="missing_dependency",
+            error_message="FFmpeg is required to extract audio from media.",
+            suggestion="Run 'omnidl doctor --bootstrap-ffmpeg' or install FFmpeg.",
+        )
+
+    processed = _postprocess_gallery_files(
+        files,
+        mode=request.mode,
+        audio_format=request.audio_format,
+        audio_bitrate=request.audio_bitrate,
+        compat_mp4=request.compat_mp4,
+        ffmpeg_info=ffmpeg_info,
+        on_progress=emit,
+        cancel_event=cancel_event,
+    )
+    if not processed and request.mode == DownloadMode.AUDIO:
+        return DownloadResult(
+            success=False,
+            url=url,
+            mode=DownloadMode.AUDIO,
+            platform=platform,
+            extractor_used=extractor_used,
+            elapsed_seconds=time.monotonic() - t0,
+            error_category="unavailable",
+            error_message="No video/audio item found to extract audio from (selected items are photos only).",
+            suggestion="Switch to Image or Video mode to download photo items.",
+        )
+
+    result_mode = _resolve_result_mode(request.mode, processed)
+    emit(
+        ProgressEvent(
+            status="finished",
+            percent=100.0,
+            filename=processed[0].name,
+            message=finished_msg.format(count=len(processed)),
+        )
+    )
+    return DownloadResult(
+        success=True,
+        url=url,
+        mode=result_mode,
+        platform=platform,
+        title=title,
+        output_files=processed,
+        extractor_used=extractor_used,
+        elapsed_seconds=time.monotonic() - t0,
+    )
+
+
+def _download_instagram_public_album(
+    *,
+    url: str,
+    request: DownloadRequest,
+    out_dir: Path,
+    selected_indices: set[int] | None,
+    existing_snapshot: set[str],
+    ffmpeg_info: FFmpegInfo | None,
+    emit: Callable[[ProgressEvent], None],
+    cancel_event: threading.Event | None,
+    t0: float,
+) -> DownloadResult | None:
+    """Download public Instagram /p/ or /tv/ slides anonymously with cancel-safe cleanup."""
+    pub_album = fetch_instagram_public_album(url, proxy=request.proxy)
+    if pub_album is None:
+        return None
+    filtered_slides = (
+        [s for s in pub_album.slides if s.index in selected_indices]
+        if selected_indices is not None
+        else pub_album.slides
+    )
+    if not filtered_slides:
+        return None
+
+    total = len(filtered_slides)
+    target_dir = (
+        out_dir / sanitize_filename(pub_album.title, max_length=90)
+        if (total > 1 and request.playlist_subfolder)
+        else out_dir
+    )
+    local_saved: list[Path] = []
+    try:
+        for pos, slide in enumerate(filtered_slides, start=1):
+            if cancel_event is not None and cancel_event.is_set():
+                raise DownloadCancelledError("Download cancelled by user.")
+            stem = pub_album.title if total == 1 else f"{pub_album.title} ({slide.index:02d})"
+            emit(
+                ProgressEvent(
+                    status="downloading",
+                    percent=(pos - 1) / max(1, total) * 100.0,
+                    filename=stem,
+                    message=f"[{pos}/{total}] Downloading {'video' if slide.is_video else 'photo'}...",
+                    item_index=pos,
+                    item_total=total,
+                )
+            )
+            if slide.is_video:
+                opener = _build_ssl_opener(request.proxy)
+                req_v = urllib.request.Request(slide.url, headers={"User-Agent": _BROWSER_UA})
+                target_dir.mkdir(parents=True, exist_ok=True)
+                out_v = target_dir / f"{sanitize_filename(stem, max_length=120)}.mp4"
+                if not (out_v.exists() and not request.overwrite):
+                    tmp_v = out_v.with_suffix(".mp4.part")
+                    try:
+                        with opener.open(req_v, timeout=30.0) as resp, tmp_v.open("wb") as fh:
+                            while True:
+                                if cancel_event is not None and cancel_event.is_set():
+                                    raise DownloadCancelledError("Download cancelled by user.")
+                                chunk = resp.read(64 * 1024)
+                                if not chunk:
+                                    break
+                                fh.write(chunk)
+                        tmp_v.replace(out_v)
+                    except Exception:
+                        tmp_v.unlink(missing_ok=True)
+                        raise
+                local_saved.append(out_v)
+            else:
+                local_saved.append(
+                    _download_single_direct_image(
+                        slide.url,
+                        target_dir,
+                        stem,
+                        referer=None,
+                        proxy=request.proxy,
+                        overwrite=request.overwrite,
+                        image_format=request.image_format,
+                        cancel_event=cancel_event,
+                    )
+                )
+        if not local_saved:
+            return None
+        return _finalize_downloaded_files(
+            local_saved,
+            request=request,
+            url=url,
+            platform="Instagram",
+            title=pub_album.title,
+            extractor_used="omnidl-instagram-public",
+            t0=t0,
+            ffmpeg_info=ffmpeg_info,
+            emit=emit,
+            cancel_event=cancel_event,
+            finished_msg="Saved {count} Instagram item(s).",
+        )
+    except DownloadCancelledError:
+        _cleanup_new_files(local_saved, existing_snapshot)
+        raise
+
+
+def _cancelled_result(
+    url: str,
+    mode: DownloadMode,
+    platform: str,
+    extractor_used: str,
+    t0: float,
+) -> DownloadResult:
+    return DownloadResult(
+        success=False,
+        url=url,
+        mode=mode,
+        platform=platform,
+        extractor_used=extractor_used,
+        elapsed_seconds=time.monotonic() - t0,
+        error_category="cancelled",
+        error_message="Download cancelled by user.",
+    )
+
+
 def probe_gallery(
     raw_url: str,
     *,
@@ -593,8 +612,8 @@ def probe_gallery(
     platform = detect_platform(url)
     has_cookies = bool(cookies_file or cookies_from_browser)
     is_story_url = is_instagram_story_url(url)
+    ig_shortcode = extract_instagram_post_shortcode(url)
 
-    # Instagram Stories always require a logged-in Instagram session
     if is_story_url and not has_cookies:
         raise AuthenticationRequiredError(
             "Instagram Stories require a logged-in Instagram session.",
@@ -606,7 +625,7 @@ def probe_gallery(
         )
 
     # Fast-path for public Instagram /p/ photo posts when no cookies are configured
-    if not has_cookies and extract_instagram_post_shortcode(url) is not None:
+    if not has_cookies and ig_shortcode is not None:
         pub_album = fetch_instagram_public_album(url, proxy=proxy)
         if pub_album is not None:
             info = _public_ig_album_to_media_info(url, pub_album)
@@ -623,143 +642,144 @@ def probe_gallery(
         log_cap = _GalleryLogCapture()
 
         with _GALLERY_LOCK:
-            _configure_gallery_dl(
-                gdl,
-                output_dir=Path.cwd(),
-                cookies_file=cookies_file,
-                cookies_from_browser=cookies_from_browser,
-                proxy=proxy,
-            )
-            ext_obj = gdl.extractor.find(url)
-            if ext_obj is not None:
-                ext_cat = str(getattr(ext_obj, "category", "") or "")
-                probe_loggers = [
-                    logging.getLogger(n)
-                    for n in {ext_cat, "download", "gallery-dl"}
-                    if n
-                ]
-                for lg in probe_loggers:
-                    lg.addHandler(log_cap)
-                try:
-                    class _ProbeJob(gdl.job.Job):
-                        def handle_directory(self, kwdict: dict[str, Any]) -> None:
-                            nonlocal title, uploader
-                            if not uploader:
-                                uploader = _extract_kw_author(kwdict)
-                            if not title:
-                                title = _extract_kw_title(kwdict, fallback="")
-
-                        def handle_url(self, item_url: str, kwdict: dict[str, Any]) -> None:
-                            nonlocal title, uploader
-                            if not uploader:
-                                uploader = _extract_kw_author(kwdict)
-                            if not title:
-                                title = _extract_kw_title(kwdict, fallback="")
-                            ext = str(kwdict.get("extension") or "").lower()
-                            is_vid = ext in _VIDEO_EXTS
-                            if ext in _AUDIO_EXTS:
-                                return
-                            idx = len(items) + 1
-                            item_label = _extract_kw_title(
-                                kwdict,
-                                fallback=f"{'Video' if is_vid else 'Photo'} #{idx}",
-                            )
-                            w = kwdict.get("width")
-                            h = kwdict.get("height")
-                            thumb_cand: str | None = None
-                            if not is_vid:
-                                thumb_cand = item_url
-                            else:
-                                for tk in ("display_url", "thumbnail", "preview_url", "poster"):
-                                    tv = kwdict.get(tk)
-                                    if isinstance(tv, str) and tv.startswith(("http://", "https://")):
-                                        thumb_cand = tv
-                                        break
-                            items.append(
-                                GalleryItemMeta(
-                                    index=idx,
-                                    url=item_url,
-                                    title=f"{item_label} (#{idx})"
-                                    if idx > 1 and item_label == title
-                                    else item_label,
-                                    ext=ext,
-                                    width=int(w) if isinstance(w, int) else None,
-                                    height=int(h) if isinstance(h, int) else None,
-                                    is_video=is_vid,
-                                    thumb_url=thumb_cand,
-                                )
-                            )
-                            if len(items) >= max_items:
-                                raise gdl.exception.StopExtraction()
-
-                        def handle_queue(self, q_url: str, kwdict: dict[str, Any]) -> None:
-                            if len(items) >= max_items:
-                                raise gdl.exception.StopExtraction()
-                            sub = gdl.extractor.find(q_url)
-                            if sub is not None:
-                                sub_job = _ProbeJob(sub, parent=self)
-                                sub_job.run()
-
-                    pj = _ProbeJob(ext_obj)
-                    extractor_name = f"gallery-dl:{ext_cat or 'web'}"
-                    pj.run()
-                finally:
-                    for lg in probe_loggers:
-                        lg.removeHandler(log_cap)
-
-                if items:
-                    has_photos = any(not it.is_video for it in items)
-                    # Do NOT hijack video-only Reels as a fake image gallery
-                    if not has_photos and not is_story_url:
-                        return None
-                    count = len(items)
-                    final_title = title or (
-                        f"{uploader} ({platform})" if uploader else f"{platform} Gallery"
-                    )
-                    entries = [
-                        PlaylistEntry(
-                            index=it.index,
-                            title=f"{'Video' if it.is_video else 'Photo'} #{it.index}"
-                            + (f" ({it.width}x{it.height})" if it.width and it.height else ""),
-                            url=it.url,
-                        )
-                        for it in items
+            try:
+                _configure_gallery_dl(
+                    gdl,
+                    output_dir=Path.cwd(),
+                    cookies_file=cookies_file,
+                    cookies_from_browser=cookies_from_browser,
+                    proxy=proxy,
+                )
+                ext_obj = gdl.extractor.find(url)
+                if ext_obj is not None:
+                    ext_cat = str(getattr(ext_obj, "category", "") or "")
+                    probe_loggers = [
+                        logging.getLogger(n) for n in {ext_cat, "download", "gallery-dl"} if n
                     ]
-                    first_thumb = next(
-                        (it.thumb_url for it in items if it.thumb_url),
-                        None,
-                    )
-                    return MediaInfo(
-                        url=url,
-                        title=final_title,
-                        uploader=uploader,
-                        platform=platform,
-                        is_playlist=count > 1,
-                        playlist_count=count if count > 1 else None,
-                        playlist_entries=entries if count > 1 else [],
-                        thumbnail_url=first_thumb,
-                        webpage_url=url,
-                        media_kind="image" if has_photos else "video",
-                        extractor=extractor_name,
-                    )
+                    for lg in probe_loggers:
+                        lg.addHandler(log_cap)
+                    try:
+                        class _ProbeJob(gdl.job.Job):
+                            def handle_directory(self, kwdict: dict[str, Any]) -> None:
+                                nonlocal title, uploader
+                                if not uploader:
+                                    uploader = _extract_kw_author(kwdict)
+                                if not title:
+                                    title = _extract_kw_title(kwdict, fallback="")
 
-                if log_cap.errors:
-                    if extract_instagram_post_shortcode(url) is not None:
-                        pub_album = fetch_instagram_public_album(url, proxy=proxy)
-                        if pub_album is not None:
-                            info = _public_ig_album_to_media_info(url, pub_album)
-                            if info is not None:
-                                return info
-                    raise classify_error(log_cap.errors[-1])
+                            def handle_url(self, item_url: str, kwdict: dict[str, Any]) -> None:
+                                nonlocal title, uploader
+                                if not uploader:
+                                    uploader = _extract_kw_author(kwdict)
+                                if not title:
+                                    title = _extract_kw_title(kwdict, fallback="")
+                                ext = str(kwdict.get("extension") or "").lower()
+                                is_vid = ext in _VIDEO_EXTS
+                                if ext in _AUDIO_EXTS:
+                                    return
+                                idx = len(items) + 1
+                                item_label = _extract_kw_title(
+                                    kwdict,
+                                    fallback=f"{'Video' if is_vid else 'Photo'} #{idx}",
+                                )
+                                w = kwdict.get("width")
+                                h = kwdict.get("height")
+                                thumb_cand: str | None = None
+                                if not is_vid:
+                                    thumb_cand = item_url
+                                else:
+                                    for tk in ("display_url", "thumbnail", "preview_url", "poster"):
+                                        tv = kwdict.get(tk)
+                                        if isinstance(tv, str) and tv.startswith(
+                                            ("http://", "https://")
+                                        ):
+                                            thumb_cand = tv
+                                            break
+                                items.append(
+                                    GalleryItemMeta(
+                                        index=idx,
+                                        url=item_url,
+                                        title=f"{item_label} (#{idx})"
+                                        if idx > 1 and item_label == title
+                                        else item_label,
+                                        ext=ext,
+                                        width=int(w) if isinstance(w, int) else None,
+                                        height=int(h) if isinstance(h, int) else None,
+                                        is_video=is_vid,
+                                        thumb_url=thumb_cand,
+                                    )
+                                )
+                                if len(items) >= max_items:
+                                    raise gdl.exception.StopExtraction()
 
-                if is_story_url:
-                    raise UnavailableMediaError(
-                        "No active Instagram Stories found (or session cookies expired).",
-                        suggestion=(
-                            "Confirm the account has an active story in your browser and "
-                            "re-export fresh instagram.com cookies.txt."
-                        ),
-                    )
+                            def handle_queue(self, q_url: str, kwdict: dict[str, Any]) -> None:
+                                if len(items) >= max_items:
+                                    raise gdl.exception.StopExtraction()
+                                sub = gdl.extractor.find(q_url)
+                                if sub is not None:
+                                    sub_job = _ProbeJob(sub, parent=self)
+                                    sub_job.run()
+
+                        pj = _ProbeJob(ext_obj)
+                        extractor_name = f"gallery-dl:{ext_cat or 'web'}"
+                        pj.run()
+                    finally:
+                        for lg in probe_loggers:
+                            lg.removeHandler(log_cap)
+            finally:
+                gdl.config.clear()
+
+        if items:
+            has_photos = any(not it.is_video for it in items)
+            if not has_photos and not is_story_url:
+                return None
+            count = len(items)
+            final_title = title or (
+                f"{uploader} ({platform})" if uploader else f"{platform} Gallery"
+            )
+            entries = [
+                PlaylistEntry(
+                    index=it.index,
+                    title=f"{'Video' if it.is_video else 'Photo'} #{it.index}"
+                    + (f" ({it.width}x{it.height})" if it.width and it.height else ""),
+                    url=it.url,
+                )
+                for it in items
+            ]
+            first_thumb = next((it.thumb_url for it in items if it.thumb_url), None)
+            return MediaInfo(
+                url=url,
+                title=final_title,
+                uploader=uploader,
+                platform=platform,
+                is_playlist=count > 1,
+                playlist_count=count if count > 1 else None,
+                playlist_entries=entries if count > 1 else [],
+                thumbnail_url=first_thumb,
+                webpage_url=url,
+                media_kind="image" if has_photos else "video",
+                extractor=extractor_name,
+            )
+
+        # Fallback to anonymous public Instagram album even if authenticated gallery-dl failed/returned 0
+        if ig_shortcode is not None and has_cookies:
+            pub_album = fetch_instagram_public_album(url, proxy=proxy)
+            if pub_album is not None:
+                info = _public_ig_album_to_media_info(url, pub_album)
+                if info is not None:
+                    return info
+
+        if log_cap.errors:
+            raise classify_error(log_cap.errors[-1])
+
+        if is_story_url:
+            raise UnavailableMediaError(
+                "No active Instagram Stories found (or session cookies expired).",
+                suggestion=(
+                    "Confirm the account has an active story in your browser and "
+                    "re-export fresh instagram.com cookies.txt."
+                ),
+            )
     except OmniDLError:
         raise
     except Exception as exc:
@@ -808,22 +828,14 @@ def download_gallery(
     out_dir.mkdir(parents=True, exist_ok=True)
     existing_snapshot = _snapshot_existing_files(out_dir)
     has_cookies = bool(request.cookies_file or request.cookies_from_browser)
+    ig_shortcode = extract_instagram_post_shortcode(url)
 
     def _emit(ev: ProgressEvent) -> None:
         if on_progress is not None:
             on_progress(ev)
 
     if cancel_event is not None and cancel_event.is_set():
-        return DownloadResult(
-            success=False,
-            url=url,
-            mode=DownloadMode.IMAGE,
-            platform=platform,
-            extractor_used="gallery-dl",
-            elapsed_seconds=time.monotonic() - t0,
-            error_category="cancelled",
-            error_message="Download cancelled by user.",
-        )
+        return _cancelled_result(url, request.mode, platform, "gallery-dl", t0)
 
     if is_instagram_story_url(url) and not has_cookies:
         return DownloadResult(
@@ -851,339 +863,189 @@ def download_gallery(
     extractor_used = "gallery-dl"
     last_error_msg: str | None = None
 
-    def _download_ig_public_slides() -> DownloadResult | None:
-        pub_album = fetch_instagram_public_album(url, proxy=request.proxy)
-        if pub_album is None:
-            return None
-        filtered_slides = (
-            [s for s in pub_album.slides if s.index in selected_indices]
-            if selected_indices is not None
-            else pub_album.slides
-        )
-        if not filtered_slides:
-            return None
-        total = len(filtered_slides)
-        target_dir = (
-            out_dir / sanitize_filename(pub_album.title, max_length=90)
-            if (total > 1 and request.playlist_subfolder)
-            else out_dir
-        )
-        local_saved: list[Path] = []
-        for pos, slide in enumerate(filtered_slides, start=1):
-            if cancel_event is not None and cancel_event.is_set():
-                raise DownloadCancelledError("Download cancelled by user.")
-            stem = pub_album.title if total == 1 else f"{pub_album.title} ({slide.index:02d})"
-            _emit(
-                ProgressEvent(
-                    status="downloading",
-                    percent=(pos - 1) / max(1, total) * 100.0,
-                    filename=stem,
-                    message=f"[{pos}/{total}] Downloading {'video' if slide.is_video else 'photo'}...",
-                    item_index=pos,
-                    item_total=total,
-                )
-            )
-            if slide.is_video:
-                opener = _build_ssl_opener(request.proxy)
-                req_v = urllib.request.Request(slide.url, headers={"User-Agent": _BROWSER_UA})
-                target_dir.mkdir(parents=True, exist_ok=True)
-                out_v = target_dir / f"{sanitize_filename(stem, max_length=120)}.mp4"
-                if not (out_v.exists() and not request.overwrite):
-                    tmp_v = out_v.with_suffix(".mp4.part")
-                    try:
-                        with opener.open(req_v, timeout=30.0) as resp, tmp_v.open("wb") as fh:
-                            while True:
-                                if cancel_event is not None and cancel_event.is_set():
-                                    raise DownloadCancelledError("Download cancelled by user.")
-                                chunk = resp.read(64 * 1024)
-                                if not chunk:
-                                    break
-                                fh.write(chunk)
-                        tmp_v.replace(out_v)
-                    except Exception:
-                        tmp_v.unlink(missing_ok=True)
-                        raise
-                local_saved.append(out_v)
-            else:
-                local_saved.append(
-                    _download_single_direct_image(
-                        slide.url,
-                        target_dir,
-                        stem,
-                        referer=None,
-                        proxy=request.proxy,
-                        overwrite=request.overwrite,
-                        image_format=request.image_format,
-                        cancel_event=cancel_event,
-                    )
-                )
-        if not local_saved:
-            return None
-        local_saved = _postprocess_gallery_files(
-            local_saved,
-            mode=request.mode,
-            audio_format=request.audio_format,
-            audio_bitrate=request.audio_bitrate,
-            compat_mp4=request.compat_mp4,
-            ffmpeg_info=ffmpeg_info,
-            on_progress=_emit,
-            cancel_event=cancel_event,
-        )
-        _emit(
-            ProgressEvent(
-                status="finished",
-                percent=100.0,
-                filename=local_saved[0].name,
-                message=f"Saved {len(local_saved)} Instagram item(s).",
-            )
-        )
-        return DownloadResult(
-            success=True,
-            url=url,
-            mode=DownloadMode.IMAGE,
-            platform="Instagram",
-            title=pub_album.title,
-            output_files=local_saved,
-            extractor_used="omnidl-instagram-public",
-            elapsed_seconds=time.monotonic() - t0,
-        )
-
     # Fast-path for unauthenticated public Instagram /p/ photo posts & albums
-    if not has_cookies and extract_instagram_post_shortcode(url) is not None:
+    if not has_cookies and ig_shortcode is not None:
         try:
-            pub_res = _download_ig_public_slides()
+            pub_res = _download_instagram_public_album(
+                url=url,
+                request=request,
+                out_dir=out_dir,
+                selected_indices=selected_indices,
+                existing_snapshot=existing_snapshot,
+                ffmpeg_info=ffmpeg_info,
+                emit=_emit,
+                cancel_event=cancel_event,
+                t0=t0,
+            )
             if pub_res is not None:
                 return pub_res
         except DownloadCancelledError:
-            _cleanup_new_files(saved_files, existing_snapshot)
-            return DownloadResult(
-                success=False,
-                url=url,
-                mode=DownloadMode.IMAGE,
-                platform=platform,
-                extractor_used="omnidl-instagram-public",
-                elapsed_seconds=time.monotonic() - t0,
-                error_category="cancelled",
-                error_message="Download cancelled by user.",
-            )
+            return _cancelled_result(url, request.mode, platform, "omnidl-instagram-public", t0)
         except Exception as exc:
             _LOGGER.debug("Public Instagram album fast-path failed: %s", exc)
 
-    # Tier 1: gallery-dl DownloadJob (configure BEFORE extractor.find()!)
+    # Tier 1: gallery-dl DownloadJob (configure BEFORE extractor.find(), clear config in finally)
     try:
         gdl = _import_gallery_dl()
         use_subfolder = bool(request.allow_playlist and request.playlist_subfolder)
         with _GALLERY_LOCK:
-            _configure_gallery_dl(
-                gdl,
-                output_dir=out_dir,
-                cookies_file=request.cookies_file,
-                cookies_from_browser=request.cookies_from_browser,
-                proxy=request.proxy,
-                rate_limit=request.rate_limit,
-                overwrite=request.overwrite,
-                use_subfolder=use_subfolder,
-            )
-            ext_obj = gdl.extractor.find(url)
-            if ext_obj is not None:
-                ext_cat = str(getattr(ext_obj, "category", "") or "")
-                extractor_used = f"gallery-dl:{ext_cat or 'web'}"
-                log_cap = _GalleryLogCapture()
-                dl_loggers = [
-                    logging.getLogger(n)
-                    for n in {ext_cat, "download", "gallery-dl"}
-                    if n
-                ]
-                for lg in dl_loggers:
-                    lg.addHandler(log_cap)
-                used_stems: set[str] = set()
-                seen_count = 0
-
-                class _OmniDLGalleryJob(gdl.job.DownloadJob):
-                    def handle_directory(self, kwdict: dict[str, Any]) -> None:
-                        nonlocal title_captured
-                        if cancel_event is not None and cancel_event.is_set():
-                            raise gdl.exception.TerminateExtraction()
-                        if not title_captured:
-                            title_captured = _extract_kw_title(
-                                kwdict,
-                                fallback=_extract_kw_author(kwdict) or f"{platform} Gallery",
-                            )
-                        if use_subfolder:
-                            kwdict["_omnidl_dir"] = sanitize_filename(
-                                title_captured or f"{platform} Gallery", max_length=80
-                            )
-                        super().handle_directory(kwdict)
-
-                    def handle_url(self, item_url: str, kwdict: dict[str, Any]) -> None:
-                        nonlocal seen_count, title_captured
-                        if cancel_event is not None and cancel_event.is_set():
-                            raise gdl.exception.TerminateExtraction()
-                        seen_count += 1
-                        if selected_indices is not None:
-                            if max_selected_idx is not None and seen_count > max_selected_idx:
-                                raise gdl.exception.StopExtraction()
-                            if seen_count not in selected_indices:
-                                return
-
-                        if not title_captured:
-                            title_captured = _extract_kw_title(
-                                kwdict,
-                                fallback=_extract_kw_author(kwdict) or f"{platform} Image",
-                            )
-
-                        clean_stem = _build_clean_item_stem(
-                            kwdict,
-                            platform=platform,
-                            item_index=seen_count,
-                            used_stems=used_stems,
-                        )
-                        kwdict["_omnidl_stem"] = clean_stem
-
-                        _emit(
-                            ProgressEvent(
-                                status="downloading",
-                                filename=clean_stem,
-                                message=f"[{seen_count}] Downloading media...",
-                                item_index=seen_count,
-                            )
-                        )
-                        super().handle_url(item_url, kwdict)
-
-                        if cancel_event is not None and cancel_event.is_set():
-                            raise gdl.exception.TerminateExtraction()
-
-                        if self.pathfmt and self.pathfmt.path:
-                            downloaded_path = Path(self.pathfmt.path)
-                            if downloaded_path.is_file():
-                                final_path = convert_image_file(
-                                    downloaded_path, request.image_format
-                                )
-                                if final_path not in saved_files:
-                                    saved_files.append(final_path)
-
-                try:
-                    dl_job = _OmniDLGalleryJob(ext_obj)
-                    dl_job.run()
-                except gdl.exception.TerminateExtraction:
-                    _cleanup_new_files(saved_files, existing_snapshot)
-                    return DownloadResult(
-                        success=False,
-                        url=url,
-                        mode=DownloadMode.IMAGE,
-                        platform=platform,
-                        extractor_used=extractor_used,
-                        elapsed_seconds=time.monotonic() - t0,
-                        error_category="cancelled",
-                        error_message="Download cancelled by user.",
-                    )
-                finally:
+            try:
+                _configure_gallery_dl(
+                    gdl,
+                    output_dir=out_dir,
+                    cookies_file=request.cookies_file,
+                    cookies_from_browser=request.cookies_from_browser,
+                    proxy=request.proxy,
+                    rate_limit=request.rate_limit,
+                    overwrite=request.overwrite,
+                    use_subfolder=use_subfolder,
+                )
+                ext_obj = gdl.extractor.find(url)
+                if ext_obj is not None:
+                    ext_cat = str(getattr(ext_obj, "category", "") or "")
+                    extractor_used = f"gallery-dl:{ext_cat or 'web'}"
+                    log_cap = _GalleryLogCapture()
+                    dl_loggers = [
+                        logging.getLogger(n) for n in {ext_cat, "download", "gallery-dl"} if n
+                    ]
                     for lg in dl_loggers:
-                        lg.removeHandler(log_cap)
+                        lg.addHandler(log_cap)
+                    used_stems: set[str] = set()
+                    seen_count = 0
+                    last_media_selected = True
 
-                if saved_files:
-                    if request.mode == DownloadMode.AUDIO and (
-                        ffmpeg_info is None or not ffmpeg_info.available or not ffmpeg_info.ffmpeg_path
-                    ):
-                        return DownloadResult(
-                            success=False,
-                            url=url,
-                            mode=DownloadMode.AUDIO,
-                            platform=platform,
-                            extractor_used=extractor_used,
-                            elapsed_seconds=time.monotonic() - t0,
-                            error_category="missing_dependency",
-                            error_message="FFmpeg is required to extract audio from stories.",
-                            suggestion="Run 'omnidl doctor --bootstrap-ffmpeg' or install FFmpeg.",
-                        )
-                    saved_files = _postprocess_gallery_files(
-                        saved_files,
-                        mode=request.mode,
-                        audio_format=request.audio_format,
-                        audio_bitrate=request.audio_bitrate,
-                        compat_mp4=request.compat_mp4,
-                        ffmpeg_info=ffmpeg_info,
-                        on_progress=_emit,
-                        cancel_event=cancel_event,
-                    )
-                    if not saved_files and request.mode == DownloadMode.AUDIO:
-                        return DownloadResult(
-                            success=False,
-                            url=url,
-                            mode=DownloadMode.AUDIO,
-                            platform=platform,
-                            extractor_used=extractor_used,
-                            elapsed_seconds=time.monotonic() - t0,
-                            error_category="unavailable",
-                            error_message="No video/audio story found to extract audio from (selected stories are photos only).",
-                            suggestion="Switch to Image or Video mode to download photo stories.",
-                        )
-                    has_video = any(
-                        p.suffix.lower().lstrip(".") in _VIDEO_EXTS for p in saved_files
-                    )
-                    has_image = any(p.suffix.lower() in IMAGE_EXTENSIONS for p in saved_files)
-                    if request.mode == DownloadMode.AUDIO:
-                        result_mode = DownloadMode.AUDIO
-                    elif has_video and not has_image:
-                        result_mode = DownloadMode.VIDEO
-                    else:
-                        result_mode = DownloadMode.IMAGE
-                    _emit(
-                        ProgressEvent(
-                            status="finished",
-                            percent=100.0,
-                            filename=saved_files[0].name,
-                            message=f"Saved {len(saved_files)} file(s).",
-                        )
-                    )
-                    return DownloadResult(
-                        success=True,
-                        url=url,
-                        mode=result_mode,
-                        platform=platform,
-                        title=title_captured or f"{platform} Gallery",
-                        output_files=saved_files,
-                        extractor_used=extractor_used,
-                        elapsed_seconds=time.monotonic() - t0,
-                    )
+                    class _OmniDLGalleryJob(gdl.job.DownloadJob):
+                        def handle_directory(self, kwdict: dict[str, Any]) -> None:
+                            nonlocal title_captured
+                            if cancel_event is not None and cancel_event.is_set():
+                                raise gdl.exception.TerminateExtraction()
+                            if not title_captured:
+                                title_captured = _extract_kw_title(
+                                    kwdict,
+                                    fallback=_extract_kw_author(kwdict) or f"{platform} Gallery",
+                                )
+                            if use_subfolder:
+                                kwdict["_omnidl_dir"] = sanitize_filename(
+                                    title_captured or f"{platform} Gallery", max_length=80
+                                )
+                            super().handle_directory(kwdict)
 
-                if log_cap.errors:
-                    last_error_msg = log_cap.errors[-1]
+                        def handle_url(self, item_url: str, kwdict: dict[str, Any]) -> None:
+                            nonlocal seen_count, title_captured, last_media_selected
+                            if cancel_event is not None and cancel_event.is_set():
+                                raise gdl.exception.TerminateExtraction()
+
+                            ext = str(kwdict.get("extension") or "").lower()
+                            is_companion_audio = ext in _AUDIO_EXTS and seen_count > 0
+                            if is_companion_audio:
+                                # Keep companion DASH audio aligned with its parent video selection
+                                if not last_media_selected:
+                                    return
+                                current_idx = seen_count
+                            else:
+                                seen_count += 1
+                                current_idx = seen_count
+                                if selected_indices is not None:
+                                    if max_selected_idx is not None and seen_count > max_selected_idx:
+                                        raise gdl.exception.StopExtraction()
+                                    if seen_count not in selected_indices:
+                                        last_media_selected = False
+                                        return
+                                last_media_selected = True
+
+                            if not title_captured:
+                                title_captured = _extract_kw_title(
+                                    kwdict,
+                                    fallback=_extract_kw_author(kwdict) or f"{platform} Image",
+                                )
+
+                            clean_stem = _build_clean_item_stem(
+                                kwdict,
+                                platform=platform,
+                                item_index=current_idx,
+                                used_stems=used_stems,
+                            )
+                            kwdict["_omnidl_stem"] = clean_stem
+
+                            _emit(
+                                ProgressEvent(
+                                    status="downloading",
+                                    filename=clean_stem,
+                                    message=f"[{current_idx}] Downloading media...",
+                                    item_index=current_idx,
+                                )
+                            )
+                            super().handle_url(item_url, kwdict)
+
+                            if cancel_event is not None and cancel_event.is_set():
+                                raise gdl.exception.TerminateExtraction()
+
+                            if self.pathfmt and self.pathfmt.path:
+                                downloaded_path = Path(self.pathfmt.path)
+                                if downloaded_path.is_file():
+                                    final_path = convert_image_file(
+                                        downloaded_path,
+                                        request.image_format,
+                                        overwrite=request.overwrite,
+                                    )
+                                    if final_path not in saved_files:
+                                        saved_files.append(final_path)
+
+                    try:
+                        dl_job = _OmniDLGalleryJob(ext_obj)
+                        dl_job.run()
+                    except gdl.exception.TerminateExtraction:
+                        _cleanup_new_files(saved_files, existing_snapshot)
+                        return _cancelled_result(url, request.mode, platform, extractor_used, t0)
+                    finally:
+                        for lg in dl_loggers:
+                            lg.removeHandler(log_cap)
+
+                    if log_cap.errors and not saved_files:
+                        last_error_msg = log_cap.errors[-1]
+            finally:
+                gdl.config.clear()
+
+        if saved_files:
+            return _finalize_downloaded_files(
+                saved_files,
+                request=request,
+                url=url,
+                platform=platform,
+                title=title_captured or f"{platform} Gallery",
+                extractor_used=extractor_used,
+                t0=t0,
+                ffmpeg_info=ffmpeg_info,
+                emit=_emit,
+                cancel_event=cancel_event,
+                finished_msg="Saved {count} file(s).",
+            )
     except MissingDependencyError:
         raise
     except DownloadCancelledError:
         _cleanup_new_files(saved_files, existing_snapshot)
-        return DownloadResult(
-            success=False,
-            url=url,
-            mode=DownloadMode.IMAGE,
-            platform=platform,
-            extractor_used=extractor_used,
-            elapsed_seconds=time.monotonic() - t0,
-            error_category="cancelled",
-            error_message="Download cancelled by user.",
-        )
+        return _cancelled_result(url, request.mode, platform, extractor_used, t0)
     except Exception as exc:
         last_error_msg = str(exc)
 
-    # Tier 1b: If gallery-dl failed on a public Instagram /p/ post, try anonymous Polaris GraphQL
-    if extract_instagram_post_shortcode(url) is not None:
+    # Tier 1b: If gallery-dl failed/returned 0 on a public Instagram /p/ post, try anonymous GraphQL
+    if ig_shortcode is not None and has_cookies:
         try:
-            pub_res = _download_ig_public_slides()
+            pub_res = _download_instagram_public_album(
+                url=url,
+                request=request,
+                out_dir=out_dir,
+                selected_indices=selected_indices,
+                existing_snapshot=existing_snapshot,
+                ffmpeg_info=ffmpeg_info,
+                emit=_emit,
+                cancel_event=cancel_event,
+                t0=t0,
+            )
             if pub_res is not None:
                 return pub_res
         except DownloadCancelledError:
-            _cleanup_new_files(saved_files, existing_snapshot)
-            return DownloadResult(
-                success=False,
-                url=url,
-                mode=DownloadMode.IMAGE,
-                platform=platform,
-                extractor_used="omnidl-instagram-public",
-                elapsed_seconds=time.monotonic() - t0,
-                error_category="cancelled",
-                error_message="Download cancelled by user.",
-            )
+            return _cancelled_result(url, request.mode, platform, "omnidl-instagram-public", t0)
         except Exception:
             pass
 
@@ -1257,16 +1119,7 @@ def download_gallery(
                 )
     except DownloadCancelledError:
         _cleanup_new_files(saved_files, existing_snapshot)
-        return DownloadResult(
-            success=False,
-            url=url,
-            mode=DownloadMode.IMAGE,
-            platform=platform,
-            extractor_used=extractor_used,
-            elapsed_seconds=time.monotonic() - t0,
-            error_category="cancelled",
-            error_message="Download cancelled by user.",
-        )
+        return _cancelled_result(url, request.mode, platform, extractor_used, t0)
     except Exception as exc:
         if not last_error_msg:
             last_error_msg = str(exc)
@@ -1282,7 +1135,7 @@ def download_gallery(
     return DownloadResult(
         success=False,
         url=url,
-        mode=DownloadMode.IMAGE,
+        mode=request.mode,
         platform=platform,
         extractor_used=extractor_used,
         elapsed_seconds=time.monotonic() - t0,

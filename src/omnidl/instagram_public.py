@@ -10,20 +10,15 @@ from __future__ import annotations
 import json
 import logging
 import re
-import ssl
 import urllib.request
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
-import certifi
+from .web_image_fallback import BROWSER_UA, build_ssl_opener
 
 _LOGGER = logging.getLogger("omnidl.instagram_public")
 
-_BROWSER_UA = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-)
 _IG_SHORTCODE_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 _IG_POST_RE = re.compile(r"/(?:p|tv)/([A-Za-z0-9_-]{5,45})(?:/|$)")
 _IG_STORY_RE = re.compile(r"^/stories/(?:highlights/\d+|[^/?#]+)(?:/\d+)?/?$", re.IGNORECASE)
@@ -241,47 +236,47 @@ def _fetch_polaris_logged_out_graphql(
         from curl_cffi import requests as cffi_requests  # type: ignore[import-untyped]
 
         proxies = {"http": proxy, "https": proxy} if proxy else None
-        sess = cffi_requests.Session(impersonate="chrome")
         base_headers = {
-            "User-Agent": _BROWSER_UA,
+            "User-Agent": BROWSER_UA,
             "X-IG-App-ID": "936619743392459",
             "X-ASBD-ID": "359341",
             "X-IG-WWW-Claim": "0",
             "Origin": "https://www.instagram.com",
             "Accept": "*/*",
         }
-        sess.get(
-            f"https://www.instagram.com/api/v1/web/get_ruling_for_content/?content_type=MEDIA&target_id={media_id}",
-            headers=base_headers,
-            proxies=proxies,
-            timeout=timeout,
-        )
-        csrf = sess.cookies.get("csrftoken") or ""
-        resp = sess.post(
-            "https://www.instagram.com/api/graphql",
-            headers={
-                **base_headers,
-                "X-FB-Friendly-Name": "PolarisLoggedOutDesktopWWWPostRootContentQuery",
-                "X-CSRFToken": csrf,
-                "X-FB-LSD": "AVqbxe3J_YA",
-                "X-Requested-With": "XMLHttpRequest",
-                "Referer": f"https://www.instagram.com/p/{shortcode}/",
-            },
-            data={
-                "lsd": "AVqbxe3J_YA",
-                "fb_api_caller_class": "RelayModern",
-                "fb_api_req_friendly_name": "PolarisLoggedOutDesktopWWWPostRootContentQuery",
-                "server_timestamps": "true",
-                "variables": json.dumps({"media_id": media_id}, separators=(",", ":")),
-                "doc_id": "27130156389949648",
-            },
-            proxies=proxies,
-            timeout=timeout,
-        )
-        if resp.status_code == 200:
-            parsed = json.loads(bytes(resp.content).decode("utf-8", errors="replace"))
-            if isinstance(parsed, dict):
-                return parsed
+        with cffi_requests.Session(impersonate="chrome") as sess:
+            sess.get(
+                f"https://www.instagram.com/api/v1/web/get_ruling_for_content/?content_type=MEDIA&target_id={media_id}",
+                headers=base_headers,
+                proxies=proxies,
+                timeout=timeout,
+            )
+            csrf = sess.cookies.get("csrftoken") or ""
+            resp = sess.post(
+                "https://www.instagram.com/api/graphql",
+                headers={
+                    **base_headers,
+                    "X-FB-Friendly-Name": "PolarisLoggedOutDesktopWWWPostRootContentQuery",
+                    "X-CSRFToken": csrf,
+                    "X-FB-LSD": "AVqbxe3J_YA",
+                    "X-Requested-With": "XMLHttpRequest",
+                    "Referer": f"https://www.instagram.com/p/{shortcode}/",
+                },
+                data={
+                    "lsd": "AVqbxe3J_YA",
+                    "fb_api_caller_class": "RelayModern",
+                    "fb_api_req_friendly_name": "PolarisLoggedOutDesktopWWWPostRootContentQuery",
+                    "server_timestamps": "true",
+                    "variables": json.dumps({"media_id": media_id}, separators=(",", ":")),
+                    "doc_id": "27130156389949648",
+                },
+                proxies=proxies,
+                timeout=timeout,
+            )
+            if resp.status_code == 200:
+                parsed = json.loads(bytes(resp.content).decode("utf-8", errors="replace"))
+                if isinstance(parsed, dict):
+                    return parsed
     except Exception as exc:
         _LOGGER.debug("Polaris logged-out GraphQL failed for %s: %s", shortcode, exc)
     return None
@@ -294,12 +289,7 @@ def _fetch_embed_captioned_fallback(
     timeout: float = 15.0,
 ) -> PublicInstagramAlbum | None:
     """Fallback to /p/{shortcode}/embed/captioned/ gql_data when Polaris GraphQL is unavailable."""
-    handlers: list[Any] = [
-        urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=certifi.where()))
-    ]
-    if proxy:
-        handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
-    opener = urllib.request.build_opener(*handlers)
+    opener = build_ssl_opener(proxy)
 
     for embed_url in (
         f"https://www.instagram.com/p/{shortcode}/embed/captioned/",
@@ -308,7 +298,7 @@ def _fetch_embed_captioned_fallback(
         try:
             req = urllib.request.Request(
                 embed_url,
-                headers={"User-Agent": _BROWSER_UA, "Accept-Language": "en-US,en;q=0.9"},
+                headers={"User-Agent": BROWSER_UA, "Accept-Language": "en-US,en;q=0.9"},
             )
             with opener.open(req, timeout=timeout) as resp:
                 html = resp.read(2 * 1024 * 1024).decode("utf-8", errors="replace")
