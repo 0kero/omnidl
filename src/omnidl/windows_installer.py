@@ -60,6 +60,7 @@ def _write_uninstaller_script(install_dir: Path, start_lnk: Path, desktop_lnk: P
     script_path = install_dir / "uninstall_omnidl.cmd"
     content = (
         "@echo off\r\n"
+        "chcp 65001 >nul\r\n"
         "echo Uninstalling OmniDL...\r\n"
         f'if exist "{start_lnk}" del /f /q "{start_lnk}"\r\n'
         f'if exist "{desktop_lnk}" del /f /q "{desktop_lnk}"\r\n'
@@ -179,7 +180,7 @@ def install_windows_app(
     start_lnk = start_dir / "OmniDL.lnk"
     desktop_lnk = desktop_dir / "OmniDL.lnk"
 
-    desc = "OmniDL — Universal Video, Audio & Media Downloader"
+    desc = "OmniDL — Universal Video, Audio & Image Downloader"
     _create_shortcut(start_lnk, installed_exe, icon_for_app, desc)
     if create_desktop_shortcut:
         _create_shortcut(desktop_lnk, installed_exe, icon_for_app, desc)

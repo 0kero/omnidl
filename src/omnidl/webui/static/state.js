@@ -8,6 +8,7 @@ window.OmniApp = (() => {
     palette: "indigo",
     mode: "video",
     quality: "best",
+    autoBestApplied: false,
     audioFormat: "mp3",
     audioBitrate: "192",
     imageFormat: "original",

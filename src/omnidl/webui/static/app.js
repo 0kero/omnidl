@@ -8,6 +8,7 @@
   const {
     escapeHtml,
     formatLangLabel,
+    parentDir,
     isPurePlaylistUrl,
     isValidLinkOrShorthand,
     isImageFirstUrl,
@@ -78,8 +79,9 @@
     refreshSizeEstimate();
   }
 
-  function setQuality(q) {
+  function setQuality(q, fromAutoBest = false) {
     state.quality = q;
+    state.autoBestApplied = Boolean(fromAutoBest);
     document.querySelectorAll("#qualityChips .chip").forEach((c) => {
       c.classList.toggle("active", c.dataset.quality === q);
     });
@@ -342,6 +344,7 @@
     }
 
     const info = res.info;
+    const isNewUrl = url !== state.lastInspectUrl;
     state.lastInfo = info;
     state.lastInspectUrl = url;
 
@@ -407,13 +410,13 @@
       $("previewNoticeText").textContent = "";
     }
 
-    // Auto-switch Video / Audio / Image based on inspected media on fresh URL
-    if (!res.from_cache && info.suggested_mode) {
+    // Auto-switch Video / Audio / Image only when inspecting a new URL (never clobber user's Audio Only choice on re-inspect)
+    if (!res.from_cache && isNewUrl && info.suggested_mode) {
       setMode(info.suggested_mode);
     }
     updateModeAvailability();
 
-    // Auto-Best quality for short social videos & Reels (< 5 minutes)
+    // Auto-Best quality for short social videos & Reels (< 5 minutes) without overwriting saved default_quality
     if (
       !res.from_cache &&
       state.mode === "video" &&
@@ -421,10 +424,10 @@
       state.settings.short_video_best_quality !== false
     ) {
       if (info.is_short_video) {
-        setQuality("best");
+        setQuality("best", true);
         appendLog("[Auto-Quality] Short video (<5 min) -> Best quality");
       } else if (state.settings.default_quality) {
-        setQuality(state.settings.default_quality);
+        setQuality(state.settings.default_quality, false);
       }
     }
 
@@ -520,6 +523,7 @@
       url,
       mode: state.mode,
       quality: state.quality,
+      preserve_default_quality: Boolean(state.autoBestApplied),
       audio_format: state.audioFormat,
       audio_bitrate: state.audioBitrate,
       image_format: state.imageFormat,
@@ -916,9 +920,7 @@
     });
     $("doneOpenFolderBtn").addEventListener("click", () => {
       if (state.lastSavedFiles.length) {
-        const p = state.lastSavedFiles[0];
-        const idx = Math.max(p.lastIndexOf("\\"), p.lastIndexOf("/"));
-        api().open_path(idx > 0 ? p.slice(0, idx) : $("saveToInput").value, true);
+        api().open_path(parentDir(state.lastSavedFiles[0]) || $("saveToInput").value, true);
       } else {
         api().open_path($("saveToInput").value, true);
       }
@@ -946,7 +948,16 @@
       $("progressStatus").textContent = "Starting download...";
       $("progressStats").textContent = "";
       setBusy(true);
-      const res = await api().start_download(payload);
+      let res = null;
+      try {
+        res = await api().start_download(payload);
+      } catch (err) {
+        setBusy(false);
+        const msg = (err && err.message) || "Error starting download";
+        $("progressStatus").textContent = msg;
+        showToast(msg, "err");
+        return;
+      }
       if (!res || !res.ok) {
         setBusy(false);
         $("progressStatus").textContent = (res && res.error) || "Could not start download";

@@ -332,18 +332,19 @@ class WebUIBridge:
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 
-            # Persist non-sensitive UI defaults (never cookies_file!)
+            # Persist non-sensitive UI defaults (never cookies_file; never clobber default_quality on Auto-Best Reels)
             with contextlib.suppress(Exception):
                 patch: dict[str, Any] = {
                     "output_dir": str(req.output_dir),
                     "organize_by_platform": req.organize_by_platform,
-                    "default_quality": req.quality.value,
                     "default_audio_format": req.audio_format.value,
                     "default_audio_bitrate": req.audio_bitrate,
                     "default_image_format": req.image_format.value,
                     "compat_mp4": req.compat_mp4,
                     "cookies_from_browser": req.cookies_from_browser,
                 }
+                if not payload.get("preserve_default_quality"):
+                    patch["default_quality"] = req.quality.value
                 if req.mode.value in ("video", "audio"):
                     patch["default_mode"] = req.mode.value
                 self._service.update_settings(patch)

@@ -158,6 +158,11 @@ def _bundle_deno() -> Path | None:
         return None
 
 
+def _ps_quote(value: Path | str) -> str:
+    """Escape single quotes for safe PowerShell single-quoted string literals."""
+    return str(value).replace("'", "''")
+
+
 def _create_windows_shortcut(
     *,
     shortcut_path: Path,
@@ -168,11 +173,11 @@ def _create_windows_shortcut(
     shortcut_path.parent.mkdir(parents=True, exist_ok=True)
     ps_script = (
         "$ws = New-Object -ComObject WScript.Shell; "
-        f"$sc = $ws.CreateShortcut('{shortcut_path}'); "
-        f"$sc.TargetPath = '{target_exe}'; "
-        f"$sc.WorkingDirectory = '{target_exe.parent}'; "
-        f"$sc.IconLocation = '{icon_path},0'; "
-        f"$sc.Description = '{description}'; "
+        f"$sc = $ws.CreateShortcut('{_ps_quote(shortcut_path)}'); "
+        f"$sc.TargetPath = '{_ps_quote(target_exe)}'; "
+        f"$sc.WorkingDirectory = '{_ps_quote(target_exe.parent)}'; "
+        f"$sc.IconLocation = '{_ps_quote(icon_path)},0'; "
+        f"$sc.Description = '{_ps_quote(description)}'; "
         "$sc.Save()"
     )
     subprocess.run(

@@ -48,6 +48,19 @@ window.OmniUtils = (() => {
     return IG_SHORTHAND_RE.test(trimmed) || trimmed.includes(".");
   }
 
+  function hostMatches(host, domain) {
+    return host === domain || host.endsWith(`.${domain}`);
+  }
+
+  function parentDir(pathStr) {
+    const p = String(pathStr || "");
+    const idx = Math.max(p.lastIndexOf("\\"), p.lastIndexOf("/"));
+    if (idx < 0) return "";
+    if (idx === 0) return p.slice(0, 1);
+    if (idx === 2 && p[1] === ":") return p.slice(0, 3);
+    return p.slice(0, idx);
+  }
+
   function isPurePlaylistUrl(rawUrl) {
     try {
       const trimmed = String(rawUrl || "").trim();
@@ -57,20 +70,20 @@ window.OmniUtils = (() => {
       const host = u.hostname.toLowerCase();
       const path = u.pathname.toLowerCase().replace(/\/+$/, "");
       const hasList = Boolean(u.searchParams.get("list"));
-      if (host.includes("youtube.com") || host.includes("youtu.be")) {
+      if (hostMatches(host, "youtube.com") || hostMatches(host, "youtu.be")) {
         if (path.endsWith("/playlist") && hasList) return true;
         if (/^\/(@[^/]+|channel\/[^/]+|c\/[^/]+|user\/[^/]+)\/(videos|shorts|streams)$/.test(path)) {
           return true;
         }
       }
-      if (host.includes("soundcloud.com") && path.includes("/sets/")) return true;
-      if (host.includes("vimeo.com") && (path.includes("/album/") || path.includes("/showcase/"))) {
+      if (hostMatches(host, "soundcloud.com") && path.includes("/sets/")) return true;
+      if (hostMatches(host, "vimeo.com") && (path.includes("/album/") || path.includes("/showcase/"))) {
         return true;
       }
-      if (host.includes("spotify.com") && (path.includes("/playlist/") || path.includes("/album/"))) {
+      if (hostMatches(host, "spotify.com") && (path.includes("/playlist/") || path.includes("/album/"))) {
         return true;
       }
-      if (host.includes("instagram.com") && path.startsWith("/stories/")) {
+      if (hostMatches(host, "instagram.com") && path.startsWith("/stories/")) {
         const parts = path.split("/").filter(Boolean);
         if (parts.length === 2 || (parts.length >= 3 && parts[1] === "highlights")) return true;
       }
@@ -219,11 +232,11 @@ window.OmniUtils = (() => {
       const path = u.pathname.toLowerCase();
       if (isAudioFirstUrl(rawUrl)) return true;
       if (VIDEO_ONLY_HOSTS.some((d) => host === d || host.endsWith(`.${d}`))) return true;
-      if ((host.includes("instagram.com") || host.includes("facebook.com") || host.includes("fb.com")) &&
+      if ((hostMatches(host, "instagram.com") || hostMatches(host, "facebook.com") || hostMatches(host, "fb.com")) &&
           (path.includes("/reel/") || path.includes("/reels/") || path.includes("/videos/") || path.includes("/watch"))) {
         return true;
       }
-      if (host.includes("tiktok.com") && path.includes("/video/")) return true;
+      if (hostMatches(host, "tiktok.com") && path.includes("/video/")) return true;
       return /\.(mp4|mkv|webm|mov|m4v|avi|m3u8|mpd)$/i.test(path);
     } catch {
       return false;
@@ -234,6 +247,8 @@ window.OmniUtils = (() => {
     LANG_NAMES,
     escapeHtml,
     formatLangLabel,
+    hostMatches,
+    parentDir,
     isPurePlaylistUrl,
     isValidLinkOrShorthand,
     isImageFirstUrl,

@@ -16,6 +16,7 @@ from ..js_runtime import resolve_and_expose_js_runtime
 from ..logging_setup import configure_logging
 from ..service import OmniDLService
 from .bridge import WebUIBridge, apply_windows_titlebar_theme, apply_windows_window_icon
+from .helpers import DARK_CAPTION_COLORS, LIGHT_CAPTION_COLORS
 
 _LOGGER = logging.getLogger("omnidl.webui.app")
 _WIN_MUTEX_HANDLE: object = None
@@ -88,16 +89,10 @@ def launch_modern_gui() -> None:
     service = OmniDLService(app_version=__version__, auto_fetch_ffmpeg=True)
     bridge = WebUIBridge(service, window_title=title)
 
-    dark_bg_map = {
-        "indigo": "#0f1014",
-        "nordic": "#101216",
-        "sage": "#111312",
-        "onyx": "#0f0f0f",
-    }
     bg_color = (
-        dark_bg_map.get(cfg.palette, "#0f1014")
+        DARK_CAPTION_COLORS.get(cfg.palette, "#0f1014")
         if cfg.theme != "light"
-        else "#f3f5f8"
+        else LIGHT_CAPTION_COLORS.get(cfg.palette, "#f3f5f8")
     )
 
     window = webview.create_window(

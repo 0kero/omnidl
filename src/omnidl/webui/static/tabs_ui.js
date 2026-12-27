@@ -5,7 +5,7 @@
 
   const App = window.OmniApp;
   const { state, $, api, showToast, appendLog, showConfirm, applyTheme, applyPalette, switchTab } = App;
-  const { escapeHtml, formatLangLabel, fmtBytes } = window.OmniUtils;
+  const { escapeHtml, formatLangLabel, fmtBytes, parentDir } = window.OmniUtils;
 
   // ------------------------------------------------------------------
   // Settings Subtitle Language Chips
@@ -191,8 +191,7 @@
     container.querySelectorAll("[data-hfolder]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const p = btn.dataset.hfolder;
-        const idx = Math.max(p.lastIndexOf("\\"), p.lastIndexOf("/"));
-        api().open_path(idx > 0 ? p.slice(0, idx) : p, true);
+        api().open_path(parentDir(p) || p, true);
       });
     });
     container.querySelectorAll("[data-hreuse]").forEach((btn) => {
@@ -314,10 +313,17 @@
     $("sidebarUpdateBtn").disabled = true;
     $("sidebarUpdateLabel").textContent = "Checking...";
     $("sysCheckUpdatesBtn").disabled = true;
-    const res = await api().check_updates(true);
-    $("sidebarUpdateBtn").disabled = false;
-    $("sidebarUpdateLabel").textContent = "Check Updates";
-    $("sysCheckUpdatesBtn").disabled = false;
+    let res = null;
+    try {
+      res = await api().check_updates(true);
+    } catch (err) {
+      if (manual) showToast((err && err.message) || "Update check failed", "err");
+      return;
+    } finally {
+      $("sidebarUpdateBtn").disabled = false;
+      $("sidebarUpdateLabel").textContent = "Check Updates";
+      $("sysCheckUpdatesBtn").disabled = false;
+    }
 
     if (!res || !res.ok) {
       if (manual) showToast((res && res.error) || "Update check failed", "err");
