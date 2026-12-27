@@ -96,10 +96,15 @@ def open_os_path(path: Path, *, is_folder: bool = False) -> bool:
 
 
 def _hex_to_colorref(hex_color: str) -> int:
-    cleaned = hex_color.lstrip("#")
-    r = int(cleaned[0:2], 16)
-    g = int(cleaned[2:4], 16)
-    b = int(cleaned[4:6], 16)
+    cleaned = str(hex_color or "").strip().lstrip("#")
+    if len(cleaned) != 6:
+        cleaned = "0f1014"
+    try:
+        r = int(cleaned[0:2], 16)
+        g = int(cleaned[2:4], 16)
+        b = int(cleaned[4:6], 16)
+    except ValueError:
+        r, g, b = 0x0F, 0x10, 0x14
     return (b << 16) | (g << 8) | r
 
 
@@ -128,7 +133,7 @@ def apply_windows_titlebar_theme(
         color_hex = (
             DARK_CAPTION_COLORS.get(palette, "#0f1014")
             if dark
-            else LIGHT_CAPTION_COLORS.get(palette, "#f6f7f9")
+            else LIGHT_CAPTION_COLORS.get(palette, "#f3f5f8")
         )
         colorref = ctypes.c_uint32(_hex_to_colorref(color_hex))
         with contextlib.suppress(Exception):

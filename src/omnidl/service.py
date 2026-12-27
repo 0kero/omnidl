@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .config import UserConfig, load_config, save_config
+from .config import UserConfig, load_config, reset_config, save_config
 from .doctor import run_doctor
 from .engine import DownloadEngine, preflight_storage_check
 from .ffmpeg_resolver import resolve_and_expose_ffmpeg
@@ -284,6 +284,11 @@ class OmniDLService:
                     raise ValueError("SponsorBlock mode must be 'off', 'mark', or 'remove'.")
             setattr(cfg, key, value)
         save_config(cfg, self._config_path)
+        self._config = cfg
+        return asdict(cfg)
+
+    def reset_settings(self) -> dict[str, Any]:
+        cfg = reset_config(self._config_path)
         self._config = cfg
         return asdict(cfg)
 

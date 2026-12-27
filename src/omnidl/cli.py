@@ -29,6 +29,7 @@ from .config import UserConfig, get_config_path, load_config, reset_config, save
 from .doctor import run_doctor
 from .engine import DownloadEngine
 from .errors import OmniDLError
+from .format_selector import normalize_subtitle_langs, parse_rate_limit
 from .history import HistoryStore
 from .models import (
     AudioFormat,
@@ -171,8 +172,12 @@ def _add_common_download_flags(parser: argparse.ArgumentParser, cfg: UserConfig)
     out_group.add_argument(
         "--by-platform",
         action="store_true",
-        default=cfg.organize_by_platform,
         help="Organize downloads into platform subfolders (e.g. YouTube/, Spotify/, Instagram/).",
+    )
+    out_group.add_argument(
+        "--no-by-platform",
+        action="store_true",
+        help="Do not create platform subfolders even when enabled in persistent settings.",
     )
 
     enh_group = parser.add_argument_group("Subtitles, Clipping & Metadata")
@@ -362,9 +367,13 @@ def _preprocess_argv(argv: Sequence[str]) -> list[str]:
 
 
 def _request_from_args(args: argparse.Namespace, cfg: UserConfig, url: str = "") -> DownloadRequest:
-    if getattr(args, "image", False):
+    want_image = bool(getattr(args, "image", False))
+    want_audio = bool(args.audio)
+    if want_image and want_audio:
+        raise ValueError("Cannot combine --audio (-a) and --image (-i). Choose one mode.")
+    if want_image:
         mode = DownloadMode.IMAGE
-    elif args.audio:
+    elif want_audio:
         mode = DownloadMode.AUDIO
     else:
         mode = DownloadMode.VIDEO
@@ -373,6 +382,17 @@ def _request_from_args(args: argparse.Namespace, cfg: UserConfig, url: str = "")
     image_format = ImageFormat.parse(getattr(args, "image_format", cfg.default_image_format))
     clip = ClipRange.parse(args.clip) if args.clip else None
     sub_langs = [lang.strip() for lang in (args.sub_langs or "en").split(",") if lang.strip()]
+    if args.rate_limit:
+        parse_rate_limit(str(args.rate_limit))
+    fragments = int(args.fragments)
+    if not (1 <= fragments <= 16):
+        raise ValueError("Concurrent fragments (--fragments) must be between 1 and 16.")
+
+    organize_by_platform = (
+        True
+        if getattr(args, "by_platform", False)
+        else (False if getattr(args, "no_by_platform", False) else cfg.organize_by_platform)
+    )
 
     return DownloadRequest(
         url=url,
@@ -383,7 +403,7 @@ def _request_from_args(args: argparse.Namespace, cfg: UserConfig, url: str = "")
         image_format=image_format,
         compat_mp4=not args.raw if args.raw else cfg.compat_mp4,
         output_dir=args.output,
-        organize_by_platform=bool(getattr(args, "by_platform", cfg.organize_by_platform)),
+        organize_by_platform=organize_by_platform,
         filename_template=args.template,
         allow_playlist=bool(args.playlist),
         playlist_items=args.playlist_items,
@@ -403,7 +423,7 @@ def _request_from_args(args: argparse.Namespace, cfg: UserConfig, url: str = "")
         proxy=args.proxy,
         rate_limit=args.rate_limit,
         archive_file=args.archive,
-        concurrent_fragments=max(1, int(args.fragments)),
+        concurrent_fragments=fragments,
         allow_fallback_extractor=not args.no_fallback,
         ffmpeg_location=args.ffmpeg_location,
         overwrite=bool(args.overwrite),
@@ -423,7 +443,11 @@ def _render_media_info(info: MediaInfo) -> None:
         heights_str = ", ".join(f"{h}p" for h in info.video_heights[:8])
         lines.append(f"[bold cyan]Available Resolutions:[/bold cyan] {heights_str}")
 
-    if not info.is_playlist and not info.is_live:
+    if info.media_kind == "image":
+        est_img = estimate_download_size(info, mode=DownloadMode.IMAGE)
+        detail = f" ({est_img.detail})" if est_img.detail else ""
+        lines.append(f"[bold cyan]Image Gallery:[/bold cyan] {est_img.label}{detail}")
+    elif not info.is_playlist and not info.is_live:
         est_best = estimate_download_size(info, mode=DownloadMode.VIDEO, quality=VideoQuality.BEST)
         est_720 = estimate_download_size(info, mode=DownloadMode.VIDEO, quality=VideoQuality.HD_720)
         est_mp3 = estimate_download_size(
@@ -578,8 +602,8 @@ def _run_interactive_wizard(cfg: UserConfig) -> int:
     console = _get_console()
     console.print(
         Panel(
-            "[bold cyan]OmniDL[/bold cyan] — Universal Video & Audio Downloader\n"
-            "[dim]Supports YouTube, TikTok, Facebook, Instagram, X, Reddit, Vimeo, SoundCloud & 1,800+ sites[/dim]",
+            "[bold cyan]OmniDL[/bold cyan] — Universal Video, Audio & Image Downloader\n"
+            "[dim]Supports 1,800+ video/audio sites (yt-dlp), 300+ image/gallery sites (gallery-dl), and Spotify matching[/dim]",
             border_style="cyan",
         )
     )
@@ -669,11 +693,16 @@ def _run_interactive_wizard(cfg: UserConfig) -> int:
             image_format=image_fmt,
             compat_mp4=compat_mp4,
             output_dir=Path(out_dir_str).expanduser(),
+            organize_by_platform=cfg.organize_by_platform,
             allow_playlist=allow_playlist,
             subtitles=subtitles,
+            subtitle_langs=list(cfg.default_subtitle_langs),
             embed_thumbnail=cfg.embed_thumbnail,
             embed_metadata=cfg.embed_metadata,
+            sponsorblock=cfg.sponsorblock,
             cookies_from_browser=cfg.cookies_from_browser,
+            proxy=cfg.default_proxy,
+            rate_limit=cfg.default_rate_limit,
             concurrent_fragments=cfg.concurrent_fragments,
             ffmpeg_location=cfg.ffmpeg_location,
         )
@@ -737,6 +766,14 @@ def _cmd_config(args: argparse.Namespace) -> int:
         int_fields = {"concurrent_fragments"}
         float_fields = {"last_update_check_ts", "last_app_update_check_ts"}
         list_fields = {"default_subtitle_langs"}
+        valid_proxy_schemes = (
+            "http://",
+            "https://",
+            "socks4://",
+            "socks4a://",
+            "socks5://",
+            "socks5h://",
+        )
         for pair in args.set_pairs:
             if "=" not in pair:
                 console.print(f"[red]Invalid --set format '{pair}'. Use KEY=VALUE.[/red]")
@@ -748,38 +785,89 @@ def _cmd_config(args: argparse.Namespace) -> int:
                 valid = ", ".join(UserConfig.__dataclass_fields__.keys())
                 console.print(f"[red]Unknown config key '{key}'. Valid keys: {valid}[/red]")
                 return 2
-            if key in bool_fields:
-                setattr(cfg, key, val.lower() in ("1", "true", "yes", "on"))
-            elif key in int_fields:
-                n_val = int(val)
-                if key == "concurrent_fragments" and not (1 <= n_val <= 16):
-                    console.print("[red]concurrent_fragments must be between 1 and 16.[/red]")
-                    return 2
-                setattr(cfg, key, n_val)
-            elif key in float_fields:
-                setattr(cfg, key, float(val))
-            elif key in list_fields:
-                parsed_list = [item.strip() for item in val.split(",") if item.strip()]
-                setattr(cfg, key, parsed_list or ["en"])
-            elif key == "default_image_format":
-                try:
+            try:
+                if key in bool_fields:
+                    low = val.lower()
+                    if low in ("1", "true", "yes", "on"):
+                        setattr(cfg, key, True)
+                    elif low in ("0", "false", "no", "off"):
+                        setattr(cfg, key, False)
+                    else:
+                        raise ValueError(f"Invalid boolean '{val}' for '{key}'. Use true/false.")
+                elif key in int_fields:
+                    try:
+                        n_val = int(val)
+                    except ValueError as exc:
+                        raise ValueError(f"'{key}' must be an integer.") from exc
+                    if key == "concurrent_fragments" and not (1 <= n_val <= 16):
+                        raise ValueError("concurrent_fragments must be between 1 and 16.")
+                    setattr(cfg, key, n_val)
+                elif key in float_fields:
+                    try:
+                        setattr(cfg, key, float(val))
+                    except ValueError as exc:
+                        raise ValueError(f"'{key}' must be a number.") from exc
+                elif key in list_fields:
+                    setattr(cfg, key, normalize_subtitle_langs(val))
+                elif key == "default_mode":
+                    low = val.lower()
+                    if low not in ("video", "audio", "image"):
+                        raise ValueError("default_mode must be 'video', 'audio', or 'image'.")
+                    setattr(cfg, key, low)
+                elif key == "default_quality":
+                    setattr(cfg, key, VideoQuality.parse(val).value)
+                elif key == "default_audio_format":
+                    setattr(cfg, key, AudioFormat.parse(val).value)
+                elif key == "default_image_format":
                     setattr(cfg, key, ImageFormat.parse(val).value)
-                except ValueError as exc:
-                    console.print(f"[red]{exc}[/red]")
-                    return 2
-            elif key == "sponsorblock":
-                sb = val.lower()
-                if sb in ("none", "null", "off", ""):
+                elif key == "default_rate_limit":
+                    if val.lower() in ("none", "null", ""):
+                        setattr(cfg, key, None)
+                    else:
+                        parse_rate_limit(val)
+                        setattr(cfg, key, val)
+                elif key == "default_proxy":
+                    if val.lower() in ("none", "null", ""):
+                        setattr(cfg, key, None)
+                    elif not val.lower().startswith(valid_proxy_schemes):
+                        raise ValueError(
+                            "default_proxy must start with http://, https://, socks4://, or socks5://."
+                        )
+                    else:
+                        setattr(cfg, key, val)
+                elif key == "theme":
+                    low = val.lower()
+                    if low not in ("dark", "light"):
+                        raise ValueError("theme must be 'dark' or 'light'.")
+                    setattr(cfg, key, low)
+                elif key == "palette":
+                    low = val.lower()
+                    if low not in ("indigo", "nordic", "sage", "onyx"):
+                        raise ValueError("palette must be one of: indigo, nordic, sage, onyx.")
+                    setattr(cfg, key, low)
+                elif key == "cookies_from_browser":
+                    low = val.lower()
+                    if low in ("none", "null", ""):
+                        setattr(cfg, key, None)
+                    elif low not in BROWSERS:
+                        raise ValueError(f"cookies_from_browser must be one of: {', '.join(BROWSERS)}.")
+                    else:
+                        setattr(cfg, key, low)
+                elif key == "sponsorblock":
+                    sb = val.lower()
+                    if sb in ("none", "null", "off", ""):
+                        setattr(cfg, key, None)
+                    elif sb in ("mark", "remove"):
+                        setattr(cfg, key, sb)
+                    else:
+                        raise ValueError("sponsorblock must be 'off', 'mark', or 'remove'.")
+                elif val.lower() in ("none", "null", ""):
                     setattr(cfg, key, None)
-                elif sb in ("mark", "remove"):
-                    setattr(cfg, key, sb)
                 else:
-                    console.print("[red]sponsorblock must be 'off', 'mark', or 'remove'.[/red]")
-                    return 2
-            elif val.lower() in ("none", "null", ""):
-                setattr(cfg, key, None)
-            else:
-                setattr(cfg, key, val)
+                    setattr(cfg, key, val)
+            except ValueError as exc:
+                console.print(f"[red]{exc}[/red]")
+                return 2
         path = save_config(cfg)
         console.print(f"[green]Saved configuration to {path}[/green]")
 
@@ -807,12 +895,21 @@ def _cmd_update(args: argparse.Namespace) -> int:
             console.print(f"[red]Engine update check failed:[/red] {chk.error}")
             return 1
         if chk.update_available:
+            parts = [f"yt-dlp v{chk.current_version} -> v{chk.latest_version}"]
+            if (
+                chk.gallery_dl_latest
+                and chk.gallery_dl_current
+                and chk.gallery_dl_latest != chk.gallery_dl_current
+            ):
+                parts.append(f"gallery-dl v{chk.gallery_dl_current} -> v{chk.gallery_dl_latest}")
             console.print(
-                f"[bold yellow]Engine update available:[/bold yellow] yt-dlp v{chk.current_version} -> v{chk.latest_version}\n"
+                f"[bold yellow]Engine update available:[/bold yellow] {', '.join(parts)}\n"
                 "Run [cyan]omnidl update[/cyan] to install."
             )
         else:
-            console.print(f"[bold green]yt-dlp engine is up to date (v{chk.current_version}).[/bold green]")
+            console.print(
+                f"[bold green]Engines are up to date (yt-dlp v{chk.current_version}).[/bold green]"
+            )
 
         if not app_chk.error:
             if app_chk.update_available:

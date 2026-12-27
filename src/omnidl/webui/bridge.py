@@ -9,12 +9,11 @@ import threading
 import time
 import webbrowser
 from collections import OrderedDict
-from dataclasses import asdict
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from .. import __version__
-from ..config import reset_config
 from ..logging_setup import get_log_file_path
 from ..models import DownloadResult, MediaInfo, ProgressEvent
 from ..queue_manager import QueueItem, QueueManager
@@ -406,7 +405,11 @@ class WebUIBridge:
                     self._downloading = False
                     self._cancel_event = None
 
-            cookies_deleted = bool(cookies_were_used is not None and not cookies_were_used.exists())
+            cookies_deleted = bool(
+                req.auto_delete_cookies_file
+                and cookies_were_used is not None
+                and not cookies_were_used.exists()
+            )
             if cookies_deleted:
                 self._log("[Security] Exported cookies.txt was automatically deleted after download.")
 
@@ -560,8 +563,10 @@ class WebUIBridge:
         return {"ok": _open_os_path(log_path.parent, is_folder=True), "path": str(log_path.parent)}
 
     def open_external_url(self, url: str) -> dict[str, Any]:
-        if url.startswith(("https://", "http://")):
-            webbrowser.open(url)
+        raw = str(url or "").strip()
+        parsed = urlparse(raw)
+        if parsed.scheme in ("https", "http") and parsed.netloc:
+            webbrowser.open(raw)
             return {"ok": True}
         return {"ok": False}
 
@@ -613,6 +618,8 @@ class WebUIBridge:
 
     def queue_add(self, payload: dict[str, Any], title: str = "") -> dict[str, Any]:
         try:
+            if payload.get("playlist_items"):
+                parse_playlist_items(str(payload["playlist_items"]))
             req = self._service.build_request(payload)
             with self._lock:
                 cached = self._latest_probe.get((req.url, bool(req.allow_playlist)))
@@ -723,14 +730,13 @@ class WebUIBridge:
             return {"ok": False, "error": str(exc)}
 
     def reset_settings(self) -> dict[str, Any]:
-        cfg = reset_config(self._service._config_path)
-        self._service._config = cfg
+        settings = self._service.reset_settings()
         apply_windows_titlebar_theme(
             self._window_title,
-            dark=(cfg.theme != "light"),
-            palette=cfg.palette,
+            dark=(str(settings.get("theme") or "dark") != "light"),
+            palette=str(settings.get("palette") or "indigo"),
         )
-        return {"ok": True, "settings": asdict(cfg)}
+        return {"ok": True, "settings": settings}
 
     def get_diagnostics(self, bootstrap_ffmpeg: bool = False) -> dict[str, Any]:
         diag = self._service.get_diagnostics(bootstrap_ffmpeg=bool(bootstrap_ffmpeg))
