@@ -37,16 +37,10 @@ BLOCKED_OPEN_EXTENSIONS: frozenset[str] = frozenset(
 
 DARK_CAPTION_COLORS: dict[str, str] = {
     "indigo": "#0f1014",
-    "nordic": "#101216",
-    "sage": "#111312",
-    "onyx": "#0f0f0f",
 }
 
 LIGHT_CAPTION_COLORS: dict[str, str] = {
     "indigo": "#f3f5f8",
-    "nordic": "#f3f6fa",
-    "sage": "#f3f7f5",
-    "onyx": "#f5f5f5",
 }
 
 

@@ -140,9 +140,8 @@ class WebUIBridge:
         return {"ok": True, "theme": clean, "settings": updated}
 
     def set_palette(self, palette: str) -> dict[str, Any]:
-        clean = str(palette).strip().lower()
-        if clean not in ("indigo", "nordic", "sage", "onyx"):
-            clean = "indigo"
+        # Graphite Indigo is OmniDL's single unified palette; normalize any legacy caller gracefully
+        clean = "indigo"
         updated = self._service.update_settings({"palette": clean})
         apply_windows_titlebar_theme(
             self._window_title,

@@ -842,8 +842,8 @@ def _cmd_config(args: argparse.Namespace) -> int:
                     setattr(cfg, key, low)
                 elif key == "palette":
                     low = val.lower()
-                    if low not in ("indigo", "nordic", "sage", "onyx"):
-                        raise ValueError("palette must be one of: indigo, nordic, sage, onyx.")
+                    if low != "indigo":
+                        raise ValueError("palette must be 'indigo' (Graphite Indigo).")
                     setattr(cfg, key, low)
                 elif key == "cookies_from_browser":
                     low = val.lower()

@@ -223,7 +223,7 @@ class OmniDLService:
         cfg = load_config(self._config_path)
         valid_fields = set(UserConfig.__dataclass_fields__.keys())
         valid_themes = {"dark", "light"}
-        valid_palettes = {"indigo", "nordic", "sage", "onyx"}
+        valid_palettes = {"indigo"}
         valid_proxy_schemes = ("http://", "https://", "socks4://", "socks4a://", "socks5://", "socks5h://")
         for key, value in patch.items():
             if key not in valid_fields:
@@ -241,7 +241,7 @@ class OmniDLService:
                 clean_palette = str(value or "").strip().lower()
                 if clean_palette not in valid_palettes:
                     raise ValueError(
-                        f"Invalid palette '{value}'. Choose one of: indigo, nordic, sage, onyx."
+                        f"Invalid palette '{value}'. Only 'indigo' (Graphite Indigo) is supported."
                     )
                 value = clean_palette
             elif key == "concurrent_fragments":

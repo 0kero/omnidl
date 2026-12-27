@@ -5,7 +5,6 @@ window.OmniApp = (() => {
 
   const state = {
     theme: "dark",
-    palette: "indigo",
     mode: "video",
     quality: "best",
     autoBestApplied: false,
@@ -106,15 +105,6 @@ window.OmniApp = (() => {
     if ($("setTheme")) $("setTheme").value = state.theme;
   }
 
-  function applyPalette(palette) {
-    const valid = ["indigo", "nordic", "sage", "onyx"];
-    state.palette = valid.includes(palette) ? palette : "indigo";
-    document.documentElement.setAttribute("data-palette", state.palette);
-    document.querySelectorAll("[data-palette-pick]").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.palettePick === state.palette);
-    });
-  }
-
   function switchTab(tab) {
     state.activeTab = tab;
     document.querySelectorAll(".nav-item").forEach((b) => {
@@ -136,7 +126,6 @@ window.OmniApp = (() => {
     appendLog,
     showConfirm,
     applyTheme,
-    applyPalette,
     switchTab,
   };
 })();

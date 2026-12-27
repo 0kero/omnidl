@@ -21,13 +21,13 @@
 | **Download** | Instant `Ctrl+V` auto-inspect with rich thumbnail preview, live estimated file size, `Video` / `Audio Only` / `Image` modes, quality & format chips, smart per-video subtitle selector, visual Clip range sliders, searchable Playlist / Gallery picker, and `@username` Instagram Stories shorthand. |
 | **Queue** | Persistent SQLite (`WAL`) queue with crash recovery, bulk multi-URL paste, `↑` / `↓` priority reordering, and automatic retry for failed jobs. |
 | **History** | Searchable SQLite download log with status filters (`Completed` / `Failed` / `Cancelled`), 1-click `Open File` / `Reuse` / single-record delete, and CSV (formula-safe) / JSON export. |
-| **Settings & System** | 4 calm color palettes (**Graphite Indigo**, **Carbon Nordic**, **Obsidian Sage**, **Classic Dark**) synced with the native Windows 11 titlebar, SponsorBlock controls, live `omnidl doctor` health checks, and 1-click SHA-256 verified engine updates. |
+| **Settings & System** | Calm **Graphite Indigo** design system (Dark & Light modes synced with the native Windows 11 titlebar), SponsorBlock controls, live `omnidl doctor` health checks, and 1-click SHA-256 verified engine updates. |
 
 ---
 
 ## Why OmniDL v3.2?
 
-- **Modern Native Windows App (Zero Electron Bloat):** Built on Windows 11's native Edge WebView2 with **Per-Monitor DPI v2** razor-sharp ClearType typography, native Windows 11 caption color syncing, and **4 calm color palettes** (**Graphite Indigo**, **Carbon Nordic**, **Obsidian Sage**, and **Classic Dark**) in both Dark and Light modes.
+- **Modern Native Windows App (Zero Electron Bloat):** Built on Windows 11's native Edge WebView2 with **Per-Monitor DPI v2** razor-sharp ClearType typography, native Windows 11 caption color syncing, and a calm **Graphite Indigo** design system in both Dark and Light modes.
 - **Ready Out of the Box on Clean PCs:** Bundles **`FFmpeg`**, **`FFprobe`**, **`Deno` (JavaScript Runtime for full YouTube EJS formats)**, **`yt-dlp`**, **`gallery-dl`**, and **`curl-cffi`** — zero manual setup required.
 - **Know Before You Download:** Instant auto-inspect on `Ctrl+V` shows a rich thumbnail preview, available resolutions, available subtitle tracks, and **live estimated file size** before you click Download.
 - **WhatsApp & Mobile-Ready Reels:** Automatically selects **Best** quality for short videos & Reels (`< 5 min`) and converts incompatible VP9/AV1/HEVC/Opus or broken-SAR Reels into universal **`H.264 (yuv420p) + AAC + faststart`** MP4 with exact `9:16` proportions.
@@ -55,7 +55,7 @@
 
 | Area | What OmniDL Does |
 | :--- | :--- |
-| **Modern 5-Screen Desktop App** | Dedicated **Download**, **Queue**, **History**, **Settings**, and **System** screens with 4 calm color palettes (including **Classic Dark**), Dark/Light Windows 11 titlebar matching, and 1-click `Open File` / `Open Folder` on completion |
+| **Modern 5-Screen Desktop App** | Dedicated **Download**, **Queue**, **History**, **Settings**, and **System** screens with the calm **Graphite Indigo** theme (Dark & Light modes synced with Windows 11's native titlebar) and 1-click `Open File` / `Open Folder` on completion |
 | **1,800+ Platforms + Fallbacks** | `yt-dlp[default]` + bundled `curl-cffi` TLS impersonation + Instagram photo/carousel fallback + Tier-2 HTML5 / OpenGraph / JSON-LD / HLS direct-stream extractor |
 | **WhatsApp-Ready MP4 & Reels** | Quality chips (`Best` / `4K` / `1440p` / `1080p` / `720p` / `480p` / `360p`); auto-verifies and fixes aspect ratio, codec compatibility, and `faststart` metadata for seamless WhatsApp & mobile playback |
 | **Audio-Only & Spotify** | Extracts `MP3`, `M4A`, `OPUS`, `FLAC`, `WAV`, or `BEST` with bitrate chips (`320`–`128 kbps` / `Best VBR`) + cover art; Spotify Tracks, Albums & Public Playlists matched via YouTube Music with full Mutagen tagging (including Opus cover art) |

@@ -4,7 +4,7 @@
   "use strict";
 
   const App = window.OmniApp;
-  const { state, $, api, showToast, appendLog, showConfirm, applyTheme, applyPalette, switchTab } = App;
+  const { state, $, api, showToast, appendLog, showConfirm, applyTheme, switchTab } = App;
   const { escapeHtml, formatLangLabel, fmtBytes, parentDir } = window.OmniUtils;
 
   // ------------------------------------------------------------------
@@ -226,7 +226,6 @@
   function hydrateSettings(s) {
     state.settings = s || {};
     applyTheme(s.theme || "dark");
-    applyPalette(s.palette || "indigo");
     $("saveToInput").value = s.output_dir || "";
     $("setOutputDirText").textContent = s.output_dir || "";
     $("byPlatformChk").checked = Boolean(s.organize_by_platform);
@@ -429,17 +428,6 @@
     });
 
     // Settings Controls
-    document.querySelectorAll("[data-palette-pick]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const nextPal = btn.dataset.palettePick;
-        applyPalette(nextPal);
-        if (nextPal === "onyx" && state.theme !== "dark") {
-          applyTheme("dark");
-          if (api()) await api().set_theme("dark");
-        }
-        if (api()) await api().set_palette(nextPal);
-      });
-    });
     $("setTheme").addEventListener("change", async () => {
       applyTheme($("setTheme").value);
       if (api()) await api().set_theme($("setTheme").value);
@@ -474,7 +462,6 @@
     $("saveSettingsBtn").addEventListener("click", async () => {
       const patch = {
         theme: $("setTheme").value,
-        palette: state.palette,
         organize_by_platform: $("setByPlatform").checked,
         compat_mp4: $("setCompatMp4").checked,
         default_quality: $("setQuality").value,

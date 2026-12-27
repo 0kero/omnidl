@@ -54,6 +54,8 @@ class UserConfig:
     def __post_init__(self) -> None:
         if not self.output_dir:
             self.output_dir = str(default_downloads_dir())
+        # Graphite Indigo is OmniDL's single signature palette; normalize any legacy saved value
+        self.palette = "indigo"
 
     @property
     def output_path(self) -> Path:
