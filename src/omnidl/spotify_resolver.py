@@ -9,17 +9,16 @@ from __future__ import annotations
 
 import json
 import re
-import ssl
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-import certifi
 from bs4 import BeautifulSoup
 
 from .fallback_extractor import DEFAULT_USER_AGENT
+from .web_image_fallback import build_ssl_opener
 
 _SPOTIFY_URL_RE = re.compile(
     r"https?://(?:open|play)\.spotify\.com/(?:intl-[a-z-]+/)?(track|album|playlist)/([A-Za-z0-9]+)",
@@ -244,6 +243,11 @@ def parse_spotify_embed_html(html: str, kind: str, spotify_id: str) -> SpotifyCo
     return collection
 
 
+def _is_spotify_api_url(url: str) -> bool:
+    parsed = urllib.parse.urlparse(url)
+    return parsed.scheme == "https" and (parsed.hostname or "").lower() == "api.spotify.com"
+
+
 def _fetch_spotify_json_with_token(
     url: str,
     access_token: str,
@@ -251,11 +255,9 @@ def _fetch_spotify_json_with_token(
     proxy: str | None = None,
     timeout: float = 15.0,
 ) -> dict[str, Any]:
-    ssl_ctx = ssl.create_default_context(cafile=certifi.where())
-    handlers: list[urllib.request.BaseHandler] = [urllib.request.HTTPSHandler(context=ssl_ctx)]
-    if proxy:
-        handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
-    opener = urllib.request.build_opener(*handlers)
+    if not _is_spotify_api_url(url):
+        raise ValueError(f"Refusing to send Spotify Bearer token to non-API URL: {url}")
+    opener = build_ssl_opener(proxy)
     req = urllib.request.Request(
         url,
         headers={
@@ -277,6 +279,12 @@ def _paginate_spotify_playlist(
     max_tracks: int = 2000,
 ) -> None:
     """Attempt public Spotify API pagination beyond the 100-item embed page cap."""
+    if (
+        collection.total_track_count is not None
+        and collection.total_track_count <= len(collection.tracks)
+    ):
+        return
+
     token = access_token
     if not token:
         try:
@@ -371,7 +379,8 @@ def _paginate_spotify_playlist(
                 )
                 added_this_page += 1
             raw_next = page.get("next")
-            next_url = str(raw_next).strip() if isinstance(raw_next, str) and raw_next.strip() else None
+            cand_next = str(raw_next).strip() if isinstance(raw_next, str) and raw_next.strip() else None
+            next_url = cand_next if (cand_next and _is_spotify_api_url(cand_next)) else None
             if added_this_page == 0:
                 break
         if (
@@ -382,7 +391,11 @@ def _paginate_spotify_playlist(
                 f"Loaded {len(collection.tracks)} of {collection.total_track_count} Spotify tracks."
             )
     except Exception:
-        if len(collection.tracks) >= 100:
+        if len(collection.tracks) > 100:
+            collection.truncated_limit_note = (
+                f"Loaded {len(collection.tracks)} Spotify tracks (remaining tracks could not be fetched)."
+            )
+        elif len(collection.tracks) == 100:
             collection.truncated_limit_note = (
                 "Only the first 100 tracks were extracted — Spotify caps public playlist embeds at 100 tracks."
             )
@@ -394,11 +407,7 @@ def _http_get_text(
     proxy: str | None = None,
     timeout: float = 15.0,
 ) -> tuple[str, str]:
-    ssl_ctx = ssl.create_default_context(cafile=certifi.where())
-    handlers: list[urllib.request.BaseHandler] = [urllib.request.HTTPSHandler(context=ssl_ctx)]
-    if proxy:
-        handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
-    opener = urllib.request.build_opener(*handlers)
+    opener = build_ssl_opener(proxy)
     req = urllib.request.Request(
         url,
         headers={
@@ -533,11 +542,7 @@ def _download_cover_bytes(cover_url: str | None, *, proxy: str | None = None) ->
     if not cover_url:
         return None
     try:
-        ssl_ctx = ssl.create_default_context(cafile=certifi.where())
-        handlers: list[urllib.request.BaseHandler] = [urllib.request.HTTPSHandler(context=ssl_ctx)]
-        if proxy:
-            handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
-        opener = urllib.request.build_opener(*handlers)
+        opener = build_ssl_opener(proxy)
         req = urllib.request.Request(cover_url, headers={"User-Agent": DEFAULT_USER_AGENT})
         with opener.open(req, timeout=15.0) as resp:
             return resp.read(5 * 1024 * 1024)

@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import os
 import shutil
-import ssl
 import sys
 import urllib.request
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
-import certifi
+from .web_image_fallback import build_ssl_opener
 
 DENO_WIN64_ZIP_URL = (
     "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip"
@@ -92,13 +91,14 @@ def download_windows_deno_binary(cache_dir: Path, *, timeout: float = 90.0) -> P
     from . import __version__
 
     zip_path = cache_dir / "deno-win64.zip"
-    ssl_ctx = ssl.create_default_context(cafile=certifi.where())
+    tmp_exe = cache_dir / "deno.exe.part"
+    opener = build_ssl_opener()
     req = urllib.request.Request(
         DENO_WIN64_ZIP_URL,
         headers={"User-Agent": f"OmniDL-Builder/{__version__}"},
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout, context=ssl_ctx) as resp, zip_path.open("wb") as fh:
+        with opener.open(req, timeout=timeout) as resp, zip_path.open("wb") as fh:
             while True:
                 chunk = resp.read(128 * 1024)
                 if not chunk:
@@ -112,10 +112,10 @@ def download_windows_deno_binary(cache_dir: Path, *, timeout: float = 90.0) -> P
             )
             if target_member is None:
                 raise RuntimeError("Downloaded Deno archive did not contain deno.exe.")
-            tmp_exe = cache_dir / "deno.exe.part"
             with zf.open(target_member, "r") as src, tmp_exe.open("wb") as dst:
                 shutil.copyfileobj(src, dst)
             tmp_exe.replace(cached_exe)
         return cached_exe
     finally:
         zip_path.unlink(missing_ok=True)
+        tmp_exe.unlink(missing_ok=True)

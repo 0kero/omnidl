@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -189,6 +190,18 @@ def info_dict_to_media_info(url: str, info: dict[str, Any]) -> MediaInfo:
     )
 
 
+def _resolve_playlist_sample_url(raw_entry_url: str | None, platform: str) -> str | None:
+    """Resolve a flat playlist entry's URL (including bare 11-char YouTube video IDs)."""
+    cand = str(raw_entry_url or "").strip()
+    if not cand:
+        return None
+    if cand.startswith(("http://", "https://")):
+        return cand
+    if platform == "YouTube" and re.fullmatch(r"[A-Za-z0-9_-]{11}", cand):
+        return f"https://www.youtube.com/watch?v={cand}"
+    return None
+
+
 def probe_media(
     raw_url: str,
     *,
@@ -205,9 +218,11 @@ def probe_media(
 ) -> MediaInfo:
     """Inspect a URL and return metadata & available formats without downloading."""
     url = normalize_url(raw_url)
+    gallery_already_probed = False
 
     # Image-first sites, Instagram Stories, or explicit Image mode -> gallery engine first
     if prefer_image or is_image_first_url(url) or is_instagram_story_url(url):
+        gallery_already_probed = True
         gal_info = probe_gallery_fn(
             url,
             cookies_file=cookies_file,
@@ -275,7 +290,14 @@ def probe_media(
 
     def _maybe_sample_playlist(media: MediaInfo, active_opts: dict[str, Any]) -> MediaInfo:
         if media.is_playlist and media.playlist_entries and not media.formats:
-            first_url = next((e.url for e in media.playlist_entries if e.url), None)
+            first_url = next(
+                (
+                    resolved
+                    for e in media.playlist_entries
+                    if (resolved := _resolve_playlist_sample_url(e.url, media.platform))
+                ),
+                None,
+            )
             if first_url:
                 sample_opts = {
                     **active_opts,
@@ -320,10 +342,14 @@ def probe_media(
                 pass
 
         # Tier-2a Universal Image / Gallery / Stories probe fallback (gallery-dl + direct/OG)
-        if allow_fallback and (
-            classified.category
-            in ("unavailable", "unsupported_site", "download_failed", "auth_required")
-            or has_gallery_dl_extractor(url)
+        if (
+            allow_fallback
+            and not gallery_already_probed
+            and (
+                classified.category
+                in ("unavailable", "unsupported_site", "download_failed", "auth_required")
+                or has_gallery_dl_extractor(url)
+            )
         ):
             try:
                 gal_info = probe_gallery_fn(
