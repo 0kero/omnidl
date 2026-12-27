@@ -229,3 +229,288 @@ def test_engine_spotify_preserves_real_download_error(
     assert res.success is False
     assert res.error_category == "rate_limited"
     assert "429" in (res.error_message or "")
+
+
+def test_spotify_resolver_pagination_bearer_guard_oembed_and_scoring(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from omnidl.spotify_resolver import (
+        _download_cover_bytes,
+        _fetch_spotify_json_with_token,
+        _paginate_spotify_playlist,
+        _pick_largest_image,
+        fetch_spotify_metadata,
+        score_youtube_candidate,
+    )
+
+    # 1. Track helper properties & image picker edge cases
+    no_artist = SpotifyTrack(title="Solo Piece")
+    assert no_artist.artist_display == "Unknown Artist"
+    assert no_artist.search_query == "Solo Piece official audio"
+    assert no_artist.display_name == "Solo Piece"
+    assert _pick_largest_image("not-a-list") is None
+    assert _pick_largest_image([{"url": ""}, "bad", {"url": "https://example.com/c.jpg", "width": 300}]) == (
+        "https://example.com/c.jpg"
+    )
+    assert parse_spotify_embed_html("<html>no next data</html>", "track", "ID1") is None
+    assert (
+        parse_spotify_embed_html('<script id="__NEXT_DATA__">{invalid json</script>', "track", "ID1")
+        is None
+    )
+
+    # 2. Bearer token host guard blocks non-Spotify API URLs
+    with pytest.raises(ValueError, match="Refusing to send Spotify Bearer token"):
+        _fetch_spotify_json_with_token("https://evil.example.com/steal", "secret_tok")
+
+    # 3. Exact 100-track playlist (total_track_count == 100) skips pagination & has NO false warning
+    exact_100 = SpotifyCollection(
+        kind="playlist",
+        spotify_id="PLExact100",
+        title="Exact 100",
+        tracks=[SpotifyTrack(title=f"Track {i}") for i in range(1, 101)],
+        total_track_count=100,
+    )
+    _paginate_spotify_playlist(exact_100, access_token=None)
+    assert exact_100.truncated_limit_note is None
+
+    # 4. Missing token on >100 playlist sets 100-track note cleanly
+    big_no_tok = SpotifyCollection(
+        kind="playlist",
+        spotify_id="PLBig1",
+        title="Big Mix",
+        tracks=[SpotifyTrack(title=f"Track {i}") for i in range(1, 101)],
+        total_track_count=150,
+    )
+    monkeypatch.setattr(
+        "omnidl.spotify_resolver._http_get_text",
+        lambda url, proxy=None, timeout=15.0: (_ for _ in ()).throw(OSError("offline")),
+    )
+    _paginate_spotify_playlist(big_no_tok, access_token=None)
+    assert big_no_tok.truncated_limit_note is not None
+    assert "first 100 tracks" in big_no_tok.truncated_limit_note
+
+    # 5. Pagination: token fetch -> /items fails -> /tracks succeeds -> rejects untrusted next URL
+    big_ok = SpotifyCollection(
+        kind="playlist",
+        spotify_id="PLBig2",
+        title="Big Mix 2",
+        cover_url="https://example.com/pl.jpg",
+        tracks=[SpotifyTrack(title=f"Track {i}") for i in range(1, 101)],
+        total_track_count=102,
+    )
+    monkeypatch.setattr(
+        "omnidl.spotify_resolver._http_get_text",
+        lambda url, proxy=None, timeout=15.0: (url, json.dumps({"accessToken": "tok_sample"})),
+    )
+
+    api_calls: list[str] = []
+
+    def _fake_api(url: str, token: str, proxy=None, timeout=15.0) -> dict[str, Any]:
+        api_calls.append(url)
+        if "/items?" in url:
+            raise OSError("404 legacy")
+        return {
+            "total": 102,
+            "items": [
+                {
+                    "track": {
+                        "id": "t101",
+                        "name": "Track 101",
+                        "artists": [{"name": "Sample Artist"}],
+                        "album": {
+                            "name": "Sample Album",
+                            "images": [{"url": "https://example.com/a101.jpg", "width": 640}],
+                        },
+                        "duration_ms": 200000,
+                    }
+                },
+                {"track": None},
+            ],
+            "next": "https://evil.example.com/should-be-ignored",
+        }
+
+    monkeypatch.setattr("omnidl.spotify_resolver._fetch_spotify_json_with_token", _fake_api)
+    _paginate_spotify_playlist(big_ok, access_token=None)
+    assert len(api_calls) == 2
+    assert len(big_ok.tracks) == 101
+    assert big_ok.tracks[-1].title == "Track 101"
+    assert big_ok.truncated_limit_note == "Loaded 101 of 102 Spotify tracks."
+
+    # 6. fetch_spotify_metadata: spotify.link redirect + oEmbed fallback + unsupported error
+    def _fake_get(url: str, proxy=None, timeout=15.0) -> tuple[str, str]:
+        if "spotify.link" in url:
+            return "https://open.spotify.com/track/SampleTrack99", ""
+        if "/embed/" in url:
+            return url, "<html>no next data</html>"
+        if "/oembed" in url:
+            return url, json.dumps(
+                {"title": "Sample Track Title", "thumbnail_url": "https://example.com/t.jpg"}
+            )
+        return "https://example.com/not-spotify", ""
+
+    monkeypatch.setattr("omnidl.spotify_resolver._http_get_text", _fake_get)
+    col = fetch_spotify_metadata("https://spotify.link/SampleShort")
+    assert col.kind == "track"
+    assert col.title == "Sample Track Title"
+    assert col.tracks[0].cover_url == "https://example.com/t.jpg"
+
+    with pytest.raises(ValueError, match="Unsupported Spotify URL"):
+        fetch_spotify_metadata("https://example.com/not-spotify")
+
+    # 7. Scoring edge cases & cover download helper
+    tr = SpotifyTrack(title="Desert Wind Melody", artists=["Sample Artist"], duration_seconds=200.0)
+    s_good = score_youtube_candidate(
+        tr, {"title": "Desert Wind Official Audio", "channel": "Sample Artist VEVO", "duration": 210}
+    )
+    s_mid = score_youtube_candidate(
+        tr, {"title": "Wind Melody Live", "channel": "Random", "duration": 250}
+    )
+    assert s_good > s_mid
+    assert select_best_youtube_url(tr, []) is None
+    assert select_best_youtube_url(tr, [{"webpage_url": "https://www.youtube.com/watch?v=Sample1"}]) == (
+        "https://www.youtube.com/watch?v=Sample1"
+    )
+
+    assert _download_cover_bytes(None) is None
+
+    class _FakeResp:
+        def read(self, n: int = -1) -> bytes:
+            return b"\x89PNG-sample"
+
+        def __enter__(self) -> _FakeResp:
+            return self
+
+        def __exit__(self, *a: object) -> None:
+            pass
+
+    class _FakeOpener:
+        def open(self, req: Any, timeout: float = 15.0) -> _FakeResp:
+            return _FakeResp()
+
+    monkeypatch.setattr("omnidl.spotify_resolver.build_ssl_opener", lambda proxy=None: _FakeOpener())
+    assert _download_cover_bytes("https://example.com/c.png") == b"\x89PNG-sample"
+
+
+def test_apply_spotify_tags_all_four_audio_formats(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+    import types
+
+    from omnidl.spotify_resolver import apply_spotify_tags
+
+    track = SpotifyTrack(
+        title="Sample Song",
+        artists=["Artist One", "Artist Two"],
+        album="Sample Album",
+        track_number=3,
+    )
+
+    # Missing file & unsupported extension return False cleanly
+    assert apply_spotify_tags(tmp_path / "missing.mp3", track) is False
+    wav_file = tmp_path / "sample.wav"
+    wav_file.write_bytes(b"RIFF")
+    assert apply_spotify_tags(wav_file, track) is False
+
+    # Fake mutagen submodules to test MP3, M4A, FLAC, and OPUS tag & cover art paths cleanly
+    saved_records: dict[str, Any] = {}
+
+    class _FakeID3Error(Exception):
+        pass
+
+    class _FakeID3:
+        def __init__(self, path: str | None = None) -> None:
+            self.frames: dict[str, Any] = {}
+            if path is not None:
+                raise _FakeID3Error("no header yet")
+
+        def setall(self, key: str, vals: list[Any]) -> None:
+            self.frames[key] = vals
+
+        def save(self, path: str) -> None:
+            saved_records["mp3"] = dict(self.frames)
+
+    class _FakeFrame:
+        def __init__(self, **kw: Any) -> None:
+            self.kw = kw
+
+    fake_id3_mod = types.SimpleNamespace(
+        ID3=_FakeID3,
+        error=_FakeID3Error,
+        TIT2=_FakeFrame,
+        TPE1=_FakeFrame,
+        TALB=_FakeFrame,
+        TRCK=_FakeFrame,
+        APIC=_FakeFrame,
+    )
+
+    class _FakeMP4(dict):
+        def __init__(self, path: str) -> None:
+            super().__init__()
+
+        def save(self) -> None:
+            saved_records["m4a"] = dict(self)
+
+    class _FakeMP4Cover:
+        FORMAT_PNG = 14
+        FORMAT_JPEG = 13
+
+        def __init__(self, data: bytes, imageformat: int) -> None:
+            self.data = data
+            self.imageformat = imageformat
+
+    fake_mp4_mod = types.SimpleNamespace(MP4=_FakeMP4, MP4Cover=_FakeMP4Cover)
+
+    class _FakePicture:
+        type = 0
+        mime = ""
+        data = b""
+
+        def write(self) -> bytes:
+            return b"PIC:" + self.data
+
+    class _FakeFLAC(dict):
+        def __init__(self, path: str) -> None:
+            super().__init__()
+            self.pictures: list[Any] = []
+
+        def clear_pictures(self) -> None:
+            self.pictures.clear()
+
+        def add_picture(self, pic: Any) -> None:
+            self.pictures.append(pic)
+
+        def save(self) -> None:
+            saved_records["flac"] = (dict(self), list(self.pictures))
+
+    fake_flac_mod = types.SimpleNamespace(FLAC=_FakeFLAC, Picture=_FakePicture)
+
+    class _FakeOggOpus(dict):
+        def __init__(self, path: str) -> None:
+            super().__init__()
+
+        def save(self) -> None:
+            saved_records["opus"] = dict(self)
+
+    fake_opus_mod = types.SimpleNamespace(OggOpus=_FakeOggOpus)
+
+    monkeypatch.setitem(sys.modules, "mutagen.id3", fake_id3_mod)  # type: ignore[arg-type]
+    monkeypatch.setitem(sys.modules, "mutagen.mp4", fake_mp4_mod)  # type: ignore[arg-type]
+    monkeypatch.setitem(sys.modules, "mutagen.flac", fake_flac_mod)  # type: ignore[arg-type]
+    monkeypatch.setitem(sys.modules, "mutagen.oggopus", fake_opus_mod)  # type: ignore[arg-type]
+
+    for ext, cover in (
+        (".mp3", b"\x89PNG-cover"),
+        (".m4a", b"\xff\xd8\xff-jpg"),
+        (".flac", b"\x89PNG-cover"),
+        (".opus", b"\xff\xd8\xff-jpg"),
+    ):
+        f = tmp_path / f"sample{ext}"
+        f.write_bytes(b"audio-bytes")
+        assert apply_spotify_tags(f, track, cover_bytes=cover) is True
+
+    assert "APIC" in saved_records["mp3"]
+    assert saved_records["m4a"]["\xa9nam"] == ["Sample Song"]
+    assert len(saved_records["flac"][1]) == 1
+    assert "metadata_block_picture" in saved_records["opus"]
+
