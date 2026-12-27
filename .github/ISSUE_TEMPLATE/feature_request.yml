@@ -6,7 +6,7 @@ body:
   - type: textarea
     id: problem
     attributes:
-      label: What problem does this solve?
+      label: Problem / Motivation
       description: Explain the use case or workflow you want to improve.
     validations:
       required: true
@@ -15,6 +15,16 @@ body:
     id: proposal
     attributes:
       label: Proposed Solution
-      description: Describe how you envision this feature working in the Desktop UI or CLI.
+      description: Describe how you envision this feature working in the Desktop UI and/or CLI.
     validations:
       required: true
+
+  - type: checkboxes
+    id: scope_check
+    attributes:
+      label: Scope & Privacy Check
+      options:
+        - label: Does not require bypassing or decrypting DRM-protected streams
+          required: true
+        - label: Preserves OmniDL's 100% local, privacy-first design (no telemetry or persisted cookies)
+          required: true

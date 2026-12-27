@@ -9,6 +9,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   release-windows:
     runs-on: windows-latest
@@ -20,20 +24,27 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
 
       - name: Install OmniDL, GUI, dev, and build dependencies
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev,gui,build]"
+          pip check
 
-      - name: Lint & test with coverage gate before packaging
+      - name: Lint, JS syntax check & test with coverage gate
         shell: pwsh
         run: |
           python -m ruff check .
+          Get-ChildItem "src\omnidl\webui\static\*.js" | ForEach-Object {
+            node --check $_.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           python -m pytest --cov=omnidl --cov-report=term --cov-fail-under=70 -q
 
-      - name: Build standalone Windows bundle (OmniDL.exe + FFmpeg)
+      - name: Build standalone Windows bundle (OmniDL.exe + FFmpeg + Deno)
         shell: pwsh
         run: python build_desktop.py --skip-shortcuts
 
@@ -45,6 +56,7 @@ jobs:
             "dist\OmniDL\bin\ffmpeg.exe",
             "dist\OmniDL\bin\ffprobe.exe",
             "dist\OmniDL\bin\deno.exe",
+            "dist\OmniDL\_internal\assets\omnidl.ico",
             "dist\OmniDL\_internal\omnidl\webui\static\index.html",
             "dist\OmniDL\_internal\omnidl\webui\static\styles.css",
             "dist\OmniDL\_internal\omnidl\webui\static\utils.js",
@@ -59,14 +71,24 @@ jobs:
               exit 1
             }
           }
-          Write-Host "All required bundle files verified."
+          # Confirm PyInstaller collected yt_dlp and gallery_dl into the frozen archive
+          $xref = Get-Content "build\OmniDL\xref-OmniDL.html" -Raw -ErrorAction SilentlyContinue
+          if ($xref -and ($xref -notmatch "gallery_dl" -or $xref -notmatch "yt_dlp")) {
+            Write-Error "Frozen build cross-reference is missing yt_dlp or gallery_dl!"
+            exit 1
+          }
+          Write-Host "All required bundle files and core engines verified."
 
       - name: Package Portable ZIP, Inno Setup Installer, and SHA256SUMS.txt
         shell: pwsh
         run: |
           $tag = "${{ github.ref_name }}"
-          if (-not $tag -or $tag -eq "main") { $tag = "v3.0.0-dev" }
+          if (-not $tag -or $tag -eq "main") {
+            $pyVer = python -c "import re; m=re.search(r'version\s*=\s*\"([^\"]+)\"', open('pyproject.toml').read()); print(m.group(1))"
+            $tag = "v$pyVer-dev"
+          }
           $ver = $tag.TrimStart("v")
+          $setupVer = ($ver -split "-")[0]
           New-Item -ItemType Directory -Force -Path release_artifacts | Out-Null
 
           $zipName = "OmniDL-$tag-Windows.zip"
@@ -74,7 +96,7 @@ jobs:
 
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (Test-Path $iscc) {
-            & $iscc "/DMyAppVersion=$ver" "installer\omnidl.iss"
+            & $iscc "/DMyAppVersion=$setupVer" "installer\omnidl.iss"
             if ($LASTEXITCODE -ne 0) {
               Write-Error "Inno Setup compiler failed with exit code $LASTEXITCODE"
               exit $LASTEXITCODE
@@ -90,6 +112,13 @@ jobs:
           }
           $checksumLines | Out-File -FilePath "release_artifacts\SHA256SUMS.txt" -Encoding ascii
           Get-Content "release_artifacts\SHA256SUMS.txt"
+
+      - name: Upload workflow build artifacts (for dry-run testing & verification)
+        uses: actions/upload-artifact@v4
+        with:
+          name: omnidl-windows-release-${{ github.ref_name }}
+          path: release_artifacts/*
+          retention-days: 7
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
