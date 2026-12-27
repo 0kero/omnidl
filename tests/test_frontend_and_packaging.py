@@ -58,6 +58,7 @@ def test_frontend_js_syntax_and_omni_utils_behavior() -> None:
         cmd = [rt_bin, "--check", str(jf)] if rt_kind == "node" else [rt_bin, "check", "--no-config", str(jf)]
         proc = subprocess.run(
             cmd,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -117,6 +118,7 @@ console.log('OK');
     eval_cmd = [rt_bin, "-e", harness] if rt_kind == "node" else [rt_bin, "eval", "--no-config", harness]
     res = subprocess.run(
         eval_cmd,
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         encoding="utf-8",
