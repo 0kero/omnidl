@@ -23,12 +23,14 @@ from packaging.specifiers import SpecifierSet
 from packaging.version import InvalidVersion, Version
 from platformdirs import user_data_dir
 
+from . import __version__
+
 WEEK_SECONDS = 7 * 24 * 60 * 60
 PYPI_URL_TEMPLATE = "https://pypi.org/pypi/{package}/json"
 PYPI_VERSION_URL_TEMPLATE = "https://pypi.org/pypi/{package}/{version}/json"
 GITHUB_REPO = "0kero/omnidl"
 GITHUB_LATEST_RELEASE_URL = "https://api.github.com/repos/{repo}/releases/latest"
-UPDATER_USER_AGENT = "OmniDL-Updater/3.2.0"
+UPDATER_USER_AGENT = f"OmniDL-Updater/{__version__}"
 OVERLAY_PACKAGES = ("yt-dlp", "yt-dlp-ejs", "gallery-dl")
 
 

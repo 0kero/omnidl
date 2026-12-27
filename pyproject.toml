@@ -8,7 +8,41 @@ version = "3.2.0"
 description = "Universal Python video, audio & image downloader with Windows Desktop GUI, CLI, Clipping, Playlists, Galleries, Queue & History."
 readme = "README.md"
 license = { file = "LICENSE" }
+authors = [{ name = "0kero" }]
 requires-python = ">=3.10"
+keywords = [
+    "downloader",
+    "media-downloader",
+    "video-downloader",
+    "audio-downloader",
+    "image-downloader",
+    "yt-dlp",
+    "gallery-dl",
+    "ffmpeg",
+    "cli",
+    "desktop",
+    "windows",
+    "webview2",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Environment :: Win32 (MS Windows)",
+    "Intended Audience :: End Users/Desktop",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Multimedia :: Video",
+    "Topic :: Multimedia :: Sound/Audio",
+    "Topic :: Multimedia :: Graphics",
+]
 dependencies = [
     "yt-dlp[default,curl-cffi]>=2025.1.1",
     "gallery-dl>=1.28.0",
@@ -28,6 +62,8 @@ Homepage = "https://github.com/0kero/omnidl"
 Repository = "https://github.com/0kero/omnidl"
 Issues = "https://github.com/0kero/omnidl/issues"
 Releases = "https://github.com/0kero/omnidl/releases"
+Changelog = "https://github.com/0kero/omnidl/blob/main/CHANGELOG.md"
+Security = "https://github.com/0kero/omnidl/blob/main/SECURITY.md"
 
 [project.optional-dependencies]
 gui = [

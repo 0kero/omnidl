@@ -8,6 +8,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from . import __version__
 from .config import UserConfig, load_config, save_config
 from .doctor import run_doctor
 from .engine import DownloadEngine, preflight_storage_check
@@ -163,7 +164,7 @@ class OmniDLService:
     def __init__(
         self,
         *,
-        app_version: str = "3.2.0",
+        app_version: str = __version__,
         config_path: Path | None = None,
         history_store: HistoryStore | None = None,
         queue_store: QueueStore | None = None,
