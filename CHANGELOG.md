@@ -168,3 +168,13 @@ All notable changes to **OmniDL** are documented in this file.
 - WhatsApp-compatible MP4 verification (`H.264 yuv420p + AAC + faststart`, preserving 9:16 Reels aspect ratio) and soft subtitle embedding (`en`, `ar`).
 - Spotify Track/Album/Public Playlist metadata matching + Mutagen tagging, and Instagram photo/carousel fallback via `curl-cffi`.
 - Standalone Windows Desktop executable (`OmniDL.exe`) with bundled FFmpeg/FFprobe and Arabic keyboard `Ctrl+A/C/V/X/Z` shortcut fix.
+
+[3.2.0]: https://github.com/0kero/omnidl/compare/v3.1.0...v3.2.0
+[3.1.1]: https://github.com/0kero/omnidl/commit/9ae9ca9
+[3.1.0]: https://github.com/0kero/omnidl/compare/v3.0.1...v3.1.0
+[3.0.1]: https://github.com/0kero/omnidl/compare/v3.0.0...v3.0.1
+[3.0.0]: https://github.com/0kero/omnidl/compare/v2.9.9...v3.0.0
+[2.9.9]: https://github.com/0kero/omnidl/compare/v2.9.0...v2.9.9
+[2.9.0]: https://github.com/0kero/omnidl/compare/v2.4.1...v2.9.0
+[2.4.1]: https://github.com/0kero/omnidl/compare/v2.4.0...v2.4.1
+[2.4.0]: https://github.com/0kero/omnidl/releases/tag/v2.4.0

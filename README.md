@@ -6,19 +6,22 @@
 [![Platform: Windows 10/11 | Linux | macOS](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-1f2937.svg)](#download--install-windows--no-python-required)
 [![Release](https://img.shields.io/github/v/release/0kero/omnidl)](https://github.com/0kero/omnidl/releases)
 
-**OmniDL** is a modern, privacy-first media downloader shipped as a **native Windows Desktop App** (powered by Edge WebView2 with zero Electron bloat), an interactive **Rich CLI**, and a UI-agnostic Python service (`OmniDLService`) — supporting **1,800+ video/audio sites** (`yt-dlp`), **300+ image & gallery sites** (`gallery-dl`) plus direct web images, Spotify tracks/playlists, precision clipping, persistent queues, and WhatsApp-ready MP4 output.
+**OmniDL** is a modern, privacy-first media downloader available as a **native Windows 10/11 Desktop App** (powered by Edge WebView2 with zero Electron bloat), plus a cross-platform **Rich CLI** and UI-agnostic Python library (`OmniDLService`) for **Windows, Linux, and macOS** — supporting **1,800+ video/audio sites** (`yt-dlp`), **300+ image & gallery sites** (`gallery-dl`) plus direct web images, Spotify tracks/playlists, precision clipping, persistent queues, and WhatsApp-ready MP4 output.
+
+[Download for Windows](#download--install-windows--no-python-required) &bull; [Highlights](#why-omnidl-v32) &bull; [Capabilities](#key-capabilities) &bull; [Architecture](#architecture) &bull; [CLI Quick Start](#cli-quick-start-python-310) &bull; [Security & Privacy](#privacy-disclaimer--license)
 
 > **How Spotify Downloads Work:** OmniDL **never** decrypts or bypasses Spotify DRM. For Spotify track, album, and public playlist URLs, OmniDL reads the public metadata and automatically matches & downloads the audio from **YouTube / YouTube Music**, then writes Spotify's title, artist, album, and cover art tags via Mutagen. Because audio is matched on YouTube Music, rare tracks may occasionally differ from Spotify's studio master.
 
 ---
 
-## Interface Preview
+## Desktop Interface Overview
 
-> *Add your screenshots to `docs/screenshots/` (`download.png` & `settings.png`) to showcase the Desktop UI right here on GitHub!*
->
-> | Download & Live Preview | 4 Calm Color Palettes + Smart Settings |
-> | :---: | :---: |
-> | *Modern Edge WebView2 UI with Per-Monitor DPI v2 ClearType, instant thumbnail & size preview, Auto-Best for Reels/Shorts (<5m), and smart per-video subtitle chips.* | *Graphite Indigo, Carbon Nordic, Obsidian Sage & Classic Dark — synced seamlessly with Windows 11's native titlebar.* |
+| Workspace Screen | Built-In Experience |
+| :--- | :--- |
+| **Download** | Instant `Ctrl+V` auto-inspect with rich thumbnail preview, live estimated file size, `Video` / `Audio Only` / `Image` modes, quality & format chips, smart per-video subtitle selector, visual Clip range sliders, searchable Playlist / Gallery picker, and `@username` Instagram Stories shorthand. |
+| **Queue** | Persistent SQLite (`WAL`) queue with crash recovery, bulk multi-URL paste, `↑` / `↓` priority reordering, and automatic retry for failed jobs. |
+| **History** | Searchable SQLite download log with status filters (`Completed` / `Failed` / `Cancelled`), 1-click `Open File` / `Reuse` / single-record delete, and CSV (formula-safe) / JSON export. |
+| **Settings & System** | 4 calm color palettes (**Graphite Indigo**, **Carbon Nordic**, **Obsidian Sage**, **Classic Dark**) synced with the native Windows 11 titlebar, SponsorBlock controls, live `omnidl doctor` health checks, and 1-click SHA-256 verified engine updates. |
 
 ---
 
@@ -175,7 +178,7 @@ python -m pytest --cov=omnidl --cov-report=term-missing --cov-fail-under=70 -q
 python build_desktop.py --install
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md), [CHANGELOG.md](CHANGELOG.md), and [SECURITY.md](SECURITY.md) for development rules, release history, and security guarantees.
+See [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), [CHANGELOG.md](CHANGELOG.md), and [SECURITY.md](SECURITY.md) for development rules, community guidelines, release history, and security guarantees.
 
 ---
 
