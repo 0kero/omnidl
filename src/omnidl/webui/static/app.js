@@ -1,4 +1,4 @@
-/* OmniDL v3.2 — Download Screen Controller, Mode Switching (Video/Audio/Image) & Bootstrap */
+/* OmniDL v3.5 — Download Screen Controller, Mode Switching (Video/Audio/Image) & Bootstrap */
 
 (() => {
   "use strict";
@@ -678,23 +678,33 @@
       if (api()) await api().set_theme(next);
     });
 
+    function resetUrlInspectionState() {
+      state.inspectSeq += 1;
+      state.lastInfo = null;
+      state.lastInspectUrl = "";
+      state.videoSelectedSubLangs = null;
+      if (state.autoBestApplied && state.settings.default_quality) {
+        setQuality(state.settings.default_quality, false);
+      } else {
+        state.autoBestApplied = false;
+      }
+      setClipEnabled(false);
+      App.setPlaylistEnabled(false, false);
+      updateModeAvailability();
+      App.updateClipAvailability();
+      $("videoSubsBar").classList.add("hidden");
+      $("previewNoticeBanner").classList.add("hidden");
+      $("previewLoadPlaylistBtn").classList.add("hidden");
+      $("previewCard").classList.add("hidden");
+      $("emptyPreviewState").classList.remove("hidden");
+    }
+
     // URL input & Auto-Inspect on paste
     $("urlInput").addEventListener("input", () => {
       const val = $("urlInput").value.trim();
       $("clearUrlBtn").classList.toggle("hidden", !val);
       if (!val) {
-        state.inspectSeq += 1;
-        state.lastInfo = null;
-        state.videoSelectedSubLangs = null;
-        setClipEnabled(false);
-        App.setPlaylistEnabled(false, false);
-        updateModeAvailability();
-        App.updateClipAvailability();
-        $("videoSubsBar").classList.add("hidden");
-        $("previewNoticeBanner").classList.add("hidden");
-        $("previewLoadPlaylistBtn").classList.add("hidden");
-        $("previewCard").classList.add("hidden");
-        $("emptyPreviewState").classList.remove("hidden");
+        resetUrlInspectionState();
       }
     });
     $("urlInput").addEventListener("paste", () => {
@@ -713,20 +723,9 @@
       }
     });
     $("clearUrlBtn").addEventListener("click", () => {
-      state.inspectSeq += 1;
       $("urlInput").value = "";
       $("clearUrlBtn").classList.add("hidden");
-      state.lastInfo = null;
-      state.videoSelectedSubLangs = null;
-      setClipEnabled(false);
-      App.setPlaylistEnabled(false, false);
-      updateModeAvailability();
-      App.updateClipAvailability();
-      $("videoSubsBar").classList.add("hidden");
-      $("previewNoticeBanner").classList.add("hidden");
-      $("previewLoadPlaylistBtn").classList.add("hidden");
-      $("previewCard").classList.add("hidden");
-      $("emptyPreviewState").classList.remove("hidden");
+      resetUrlInspectionState();
     });
 
     document.addEventListener("paste", (e) => {

@@ -564,3 +564,56 @@ def test_cli_interactive_wizard_passes_cfg_settings_and_handles_modes(
     assert captured[1].mode == DownloadMode.IMAGE
     assert captured[1].image_format.value == "webp"
 
+
+def test_cli_config_bitrate_output_dir_and_gallery_only_update_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from omnidl.config import load_config
+
+    monkeypatch.setenv("OMNIDL_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("OMNIDL_DATA_DIR", str(tmp_path / "data"))
+
+    # Strict validation parity with OmniDLService.update_settings
+    assert main(["config", "--set", "output_dir=none"]) == 2
+    assert main(["config", "--set", "default_audio_bitrate=abc"]) == 2
+    assert main(["config", "--set", "default_audio_bitrate=16"]) == 2
+    assert main(["config", "--set", "default_audio_bitrate=320k"]) == 0
+    assert load_config().default_audio_bitrate == "320"
+    assert main(["config", "--set", "default_audio_bitrate=vbr"]) == 0
+    assert load_config().default_audio_bitrate == "0"
+
+    # update --check when only gallery-dl is outdated must not print identical yt-dlp vX -> vX
+    from omnidl.updater import AppUpdateCheckResult, UpdateCheckResult
+
+    printed: list[str] = []
+
+    class _CapConsole:
+        def status(self, _msg: str):
+            import contextlib
+
+            return contextlib.nullcontext()
+
+        def print(self, *args: object, **_kw: object) -> None:
+            printed.append(" ".join(str(a) for a in args))
+
+    monkeypatch.setattr("omnidl.cli._get_console", lambda: _CapConsole())
+    monkeypatch.setattr(
+        "omnidl.cli.check_for_updates",
+        lambda: UpdateCheckResult(
+            current_version="2026.12.12",
+            latest_version="2026.12.12",
+            update_available=True,
+            artifacts=[],
+            gallery_dl_current="1.32.23",
+            gallery_dl_latest="1.33.0",
+        ),
+    )
+    monkeypatch.setattr(
+        "omnidl.cli.check_for_app_update",
+        lambda v: AppUpdateCheckResult(current_version=v, latest_version=v, update_available=False),
+    )
+    assert main(["update", "--check"]) == 0
+    joined = "\n".join(printed)
+    assert "gallery-dl v1.32.23 -> v1.33.0" in joined
+    assert "yt-dlp v2026.12.12 -> v2026.12.12" not in joined
+

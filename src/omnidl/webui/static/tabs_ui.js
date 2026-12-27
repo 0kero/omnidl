@@ -1,4 +1,4 @@
-/* OmniDL v3.2 — Queue, History, Settings & System Diagnostics Views */
+/* OmniDL v3.5 — Queue, History, Settings & System Diagnostics Views */
 
 (() => {
   "use strict";
@@ -116,9 +116,9 @@
             </div>
             <div class="item-actions">
               <span class="pill ${cls}">${escapeHtml(it.status.toUpperCase())}</span>
-              <button class="mini-btn" data-qmove="-1" data-id="${escapeHtml(it.item_id)}" ${disabled} title="Move Up">&uarr;</button>
-              <button class="mini-btn" data-qmove="1" data-id="${escapeHtml(it.item_id)}" ${disabled} title="Move Down">&darr;</button>
-              <button class="mini-btn danger-mini" data-qdel="${escapeHtml(it.item_id)}" ${disabled} title="Remove">&times;</button>
+              <button type="button" class="mini-btn" data-qmove="-1" data-id="${escapeHtml(it.item_id)}" ${disabled} title="Move Up">&uarr;</button>
+              <button type="button" class="mini-btn" data-qmove="1" data-id="${escapeHtml(it.item_id)}" ${disabled} title="Move Down">&darr;</button>
+              <button type="button" class="mini-btn danger-mini" data-qdel="${escapeHtml(it.item_id)}" ${disabled} title="Remove">&times;</button>
             </div>
           </div>
         `;
@@ -175,10 +175,10 @@
             </div>
             <div class="item-actions">
               <span class="pill ${cls}">${escapeHtml(e.status.toUpperCase())}</span>
-              ${hasFile ? `<button class="mini-btn primary-mini" data-hopen="${escapeHtml(e.first_existing_file)}">Open</button>` : ""}
-              ${hasFile ? `<button class="mini-btn" data-hfolder="${escapeHtml(e.first_existing_file)}">Folder</button>` : ""}
-              <button class="mini-btn" data-hreuse="${escapeHtml(e.url)}">Reuse</button>
-              <button class="mini-btn danger-mini" data-hdel="${e.id}" title="Delete record">&times;</button>
+              ${hasFile ? `<button type="button" class="mini-btn primary-mini" data-hopen="${escapeHtml(e.first_existing_file)}">Open</button>` : ""}
+              ${hasFile ? `<button type="button" class="mini-btn" data-hfolder="${escapeHtml(e.first_existing_file)}">Folder</button>` : ""}
+              <button type="button" class="mini-btn" data-hreuse="${escapeHtml(e.url)}">Reuse</button>
+              <button type="button" class="mini-btn danger-mini" data-hdel="${e.id}" title="Delete record">&times;</button>
             </div>
           </div>
         `;
@@ -223,7 +223,7 @@
   // ------------------------------------------------------------------
   // Settings & System Diagnostics
   // ------------------------------------------------------------------
-  function hydrateSettings(s) {
+  function hydrateSettings(s, preserveActiveMedia = false) {
     state.settings = s || {};
     applyTheme(s.theme || "dark");
     $("saveToInput").value = s.output_dir || "";
@@ -232,11 +232,16 @@
     $("setByPlatform").checked = Boolean(s.organize_by_platform);
     $("compatChk").checked = s.compat_mp4 !== false;
     $("setCompatMp4").checked = s.compat_mp4 !== false;
-    if (App.setQuality) App.setQuality(s.default_quality || "best");
-    if (App.setAudioFormat) App.setAudioFormat(s.default_audio_format || "mp3");
-    if (App.setAudioBitrate) App.setAudioBitrate(s.default_audio_bitrate || "192");
-    if (App.setImageFormat) App.setImageFormat(s.default_image_format || "original");
-    if (App.setMode) App.setMode(s.default_mode || "video");
+    const keepCurrentMedia = Boolean(preserveActiveMedia && state.lastInfo);
+    if (!keepCurrentMedia) {
+      if (App.setQuality) App.setQuality(s.default_quality || "best");
+      if (App.setAudioFormat) App.setAudioFormat(s.default_audio_format || "mp3");
+      if (App.setAudioBitrate) App.setAudioBitrate(s.default_audio_bitrate || "192");
+      if (App.setImageFormat) App.setImageFormat(s.default_image_format || "original");
+      if (App.setMode) App.setMode(s.default_mode || "video");
+      $("subsChk").checked = Boolean(s.default_subtitles);
+      state.videoSelectedSubLangs = null;
+    }
     $("setQuality").value = s.default_quality || "best";
     $("setShortBestQuality").checked = s.short_video_best_quality !== false;
     $("setAudioFmt").value = s.default_audio_format || "mp3";
@@ -245,13 +250,11 @@
     $("setEmbedMeta").checked = s.embed_metadata !== false;
     $("setDefaultSubs").checked = Boolean(s.default_subtitles);
     if ($("setSponsorBlock")) $("setSponsorBlock").value = s.sponsorblock || "";
-    $("subsChk").checked = Boolean(s.default_subtitles);
     state.preferredSubLangs =
       Array.isArray(s.default_subtitle_langs) && s.default_subtitle_langs.length
         ? s.default_subtitle_langs.map((c) => String(c).trim().toLowerCase()).filter(Boolean)
         : ["en", "ar"];
     renderSettingsSubLangChips();
-    state.videoSelectedSubLangs = null;
     if (App.renderVideoSubtitlesBar) App.renderVideoSubtitlesBar();
     $("setFragments").value = String(s.concurrent_fragments || 4);
     $("setRateLimit").value = s.default_rate_limit || "";
@@ -481,7 +484,7 @@
       };
       const res = await api().update_settings(patch);
       if (res && res.ok) {
-        hydrateSettings(res.settings);
+        hydrateSettings(res.settings, true);
         showToast("Settings saved", "ok");
       } else {
         showToast((res && res.error) || "Failed to save settings", "err");

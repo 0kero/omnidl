@@ -110,6 +110,11 @@ eq(U.fmtDuration(75), '01:15');
 eq(U.parseTimestamp('01:30'), 90);
 eq(U.parseTimestamp('1:00:05'), 3605);
 eq(U.parseTimestamp('bad'), null);
+eq(U.parseTimestamp('-1:30'), null);
+eq(U.parseTimestamp('01:-30'), null);
+eq(U.parseTimestamp('01:75'), null);
+eq(U.parseTimestamp('1:60:00'), null);
+eq(U.parseTimestamp('01:Infinity'), null);
 eq(U.fmtSpeed(2048), '2.0 KB/s');
 eq(U.fmtBytes(1048576), '1.0 MB');
 eq(U.indicesToRangeSpec([5, 1, 2, 3, 7, 8, 2]), '1-3,5,7-8');
@@ -240,10 +245,12 @@ def test_css_and_html_integrity_and_single_graphite_indigo_theme(tmp_path: Path)
     unused_classes = [c for c in sorted(classes) if not re.search(rf"\b{re.escape(c)}\b", corpus)]
     assert unused_classes == []
 
-    # 2. Zero duplicate HTML IDs and every <button> explicitly sets type=
+    # 2. Zero duplicate HTML IDs and every <button> in HTML & dynamic tabs_ui.js sets type=
     ids = re.findall(r'id="([^"]+)"', html)
     assert len(ids) == len(set(ids))
     assert re.findall(r"<button(?![^>]*\btype=)", html) == []
+    tabs_js = (STATIC_DIR / "tabs_ui.js").read_text(encoding="utf-8")
+    assert re.findall(r"<button(?![^>]*\btype=)", tabs_js) == []
 
     # 3. Single Graphite Indigo theme only (no removed nordic/sage/onyx selectors or picker)
     for removed in ("nordic", "sage", "onyx", "data-palette", "paletteGrid"):

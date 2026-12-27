@@ -661,7 +661,10 @@ def _run_interactive_wizard(cfg: UserConfig) -> int:
             )
             quality = VideoQuality.parse(q_choice)
             compat_mp4 = Confirm.ask("Prefer universal MP4 (H.264/AAC) compatibility?", default=cfg.compat_mp4)
-            subtitles = Confirm.ask("Download & embed subtitles (if available)?", default=False)
+            subtitles = Confirm.ask(
+                "Download & embed subtitles (if available)?",
+                default=cfg.default_subtitles,
+            )
         elif mode == DownloadMode.AUDIO:
             af_choice = Prompt.ask(
                 "Audio format",
@@ -809,6 +812,10 @@ def _cmd_config(args: argparse.Namespace) -> int:
                         raise ValueError(f"'{key}' must be a number.") from exc
                 elif key in list_fields:
                     setattr(cfg, key, normalize_subtitle_langs(val))
+                elif key == "output_dir":
+                    if not val or val.lower() in ("none", "null"):
+                        raise ValueError("output_dir cannot be empty.")
+                    setattr(cfg, key, val)
                 elif key == "default_mode":
                     low = val.lower()
                     if low not in ("video", "audio", "image"):
@@ -818,6 +825,16 @@ def _cmd_config(args: argparse.Namespace) -> int:
                     setattr(cfg, key, VideoQuality.parse(val).value)
                 elif key == "default_audio_format":
                     setattr(cfg, key, AudioFormat.parse(val).value)
+                elif key == "default_audio_bitrate":
+                    raw_br = val.lower().rstrip("k")
+                    if raw_br in ("0", "vbr"):
+                        setattr(cfg, key, "0")
+                    elif raw_br.isdigit() and 32 <= int(raw_br) <= 512:
+                        setattr(cfg, key, raw_br)
+                    else:
+                        raise ValueError(
+                            f"Invalid audio bitrate '{val}'. Choose '0' (VBR) or 32–512 kbps."
+                        )
                 elif key == "default_image_format":
                     setattr(cfg, key, ImageFormat.parse(val).value)
                 elif key == "default_rate_limit":
@@ -895,13 +912,17 @@ def _cmd_update(args: argparse.Namespace) -> int:
             console.print(f"[red]Engine update check failed:[/red] {chk.error}")
             return 1
         if chk.update_available:
-            parts = [f"yt-dlp v{chk.current_version} -> v{chk.latest_version}"]
+            parts: list[str] = []
+            if chk.latest_version != chk.current_version:
+                parts.append(f"yt-dlp v{chk.current_version} -> v{chk.latest_version}")
             if (
                 chk.gallery_dl_latest
                 and chk.gallery_dl_current
                 and chk.gallery_dl_latest != chk.gallery_dl_current
             ):
                 parts.append(f"gallery-dl v{chk.gallery_dl_current} -> v{chk.gallery_dl_latest}")
+            if not parts:
+                parts.append(f"yt-dlp v{chk.latest_version}")
             console.print(
                 f"[bold yellow]Engine update available:[/bold yellow] {', '.join(parts)}\n"
                 "Run [cyan]omnidl update[/cyan] to install."

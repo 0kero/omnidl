@@ -1,4 +1,4 @@
-/* OmniDL v3.2 — Pure formatting, URL, language, and range helpers */
+/* OmniDL v3.5 — Pure formatting, URL, language, and range helpers */
 
 window.OmniUtils = (() => {
   "use strict";
@@ -106,11 +106,33 @@ window.OmniUtils = (() => {
 
   function parseTimestamp(str) {
     const cleaned = String(str || "").trim();
-    if (/^\d+(\.\d+)?$/.test(cleaned)) return Math.round(Number(cleaned));
-    const parts = cleaned.split(":").map((p) => Number(p));
-    if (parts.some(Number.isNaN)) return null;
-    if (parts.length === 2) return Math.round(parts[0] * 60 + parts[1]);
-    if (parts.length === 3) return Math.round(parts[0] * 3600 + parts[1] * 60 + parts[2]);
+    if (!cleaned) return null;
+    if (/^\d+(?:\.\d+)?$/.test(cleaned)) {
+      const v = Number(cleaned);
+      return Number.isFinite(v) && v >= 0 ? Math.round(v) : null;
+    }
+    const rawParts = cleaned.split(":");
+    if (rawParts.length === 2) {
+      if (!/^\d+$/.test(rawParts[0]) || !/^\d+(?:\.\d+)?$/.test(rawParts[1])) return null;
+      const m = Number(rawParts[0]);
+      const s = Number(rawParts[1]);
+      if (!Number.isFinite(s) || s >= 60) return null;
+      return Math.round(m * 60 + s);
+    }
+    if (rawParts.length === 3) {
+      if (
+        !/^\d+$/.test(rawParts[0]) ||
+        !/^\d+$/.test(rawParts[1]) ||
+        !/^\d+(?:\.\d+)?$/.test(rawParts[2])
+      ) {
+        return null;
+      }
+      const h = Number(rawParts[0]);
+      const m = Number(rawParts[1]);
+      const s = Number(rawParts[2]);
+      if (m >= 60 || !Number.isFinite(s) || s >= 60) return null;
+      return Math.round(h * 3600 + m * 60 + s);
+    }
     return null;
   }
 

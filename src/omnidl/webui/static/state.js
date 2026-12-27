@@ -1,4 +1,4 @@
-/* OmniDL v3.2 — Shared UI State, Bridge Wrapper, Toasts, Modals & Navigation */
+/* OmniDL v3.5 — Shared UI State, Bridge Wrapper, Toasts, Modals & Navigation */
 
 window.OmniApp = (() => {
   "use strict";

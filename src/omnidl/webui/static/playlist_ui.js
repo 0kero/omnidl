@@ -1,4 +1,4 @@
-/* OmniDL v3.2 — Playlist / Album / Gallery Selection & Range Controls */
+/* OmniDL v3.5 — Playlist / Album / Gallery Selection & Range Controls */
 
 (() => {
   "use strict";
