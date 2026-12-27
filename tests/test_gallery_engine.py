@@ -783,6 +783,313 @@ def test_pre_release_security_privacy_concurrency_and_utf8_regressions(
     assert compat_out.read_bytes() == b"h264-mp42-bytes"
 
 
+def test_phase2_web_image_fallback_safety_and_login_wall_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import urllib.request
+
+    from omnidl.web_image_fallback import (
+        _HttpOnlyRedirectHandler,
+        download_single_direct_image,
+        extract_web_page_images,
+    )
+
+    # 1. convert_image_file with overwrite=False never clobbers an existing .jpg
+    existing_jpg = tmp_path / "sample.jpg"
+    existing_jpg.write_bytes(b"original-user-jpg")
+    new_png = tmp_path / "sample.png"
+    Image.new("RGB", (16, 16), (40, 80, 120)).save(new_png, format="PNG")
+    converted = convert_image_file(new_png, ImageFormat.JPG, overwrite=False)
+    assert existing_jpg.read_bytes() == b"original-user-jpg"
+    assert converted.name == "sample (02).jpg"
+    assert converted.is_file()
+    assert not new_png.exists()
+
+    # 2. _HttpOnlyRedirectHandler blocks ftp:// redirects
+    handler = _HttpOnlyRedirectHandler()
+    req = urllib.request.Request("https://example.com/pic")
+    with pytest.raises(ValueError, match="unsupported URL scheme"):
+        handler.redirect_request(req, None, 302, "Found", {}, "ftp://example.com/secret")
+
+    # 3. extract_web_page_images blocks Instagram login-wall redirects & filters small/svg <img> tags
+    class _FakeResp:
+        def __init__(self, body: bytes, content_type: str, final_url: str) -> None:
+            self._body = body
+            self._pos = 0
+            self.headers = {"Content-Type": content_type}
+            self._url = final_url
+
+        def geturl(self) -> str:
+            return self._url
+
+        def read(self, n: int = -1) -> bytes:
+            if n < 0:
+                chunk = self._body[self._pos :]
+                self._pos = len(self._body)
+                return chunk
+            chunk = self._body[self._pos : self._pos + n]
+            self._pos += len(chunk)
+            return chunk
+
+        def __enter__(self) -> _FakeResp:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+    def _opener_for(resp: _FakeResp) -> Any:
+        class _Op:
+            def open(self, r: Any, timeout: float = 15.0) -> _FakeResp:
+                return resp
+
+        return lambda proxy=None: _Op()
+
+    # Login wall returns empty list instead of scraping icon
+    t_login, imgs_login = extract_web_page_images(
+        "https://www.instagram.com/p/SamplePrivate1/",
+        opener_factory=_opener_for(
+            _FakeResp(
+                b'<meta property="og:image" content="https://example.com/ig_logo.png">',
+                "text/html",
+                "https://www.instagram.com/accounts/login/?next=/p/SamplePrivate1/",
+            )
+        ),
+    )
+    assert t_login == ""
+    assert imgs_login == []
+
+    # <img> tag fallback filters < 120px icons, data:, and .svg
+    html_imgs = (
+        b"<html><head><title>Article Photos</title></head><body>"
+        b'<img src="data:image/png;base64,AAA" />'
+        b'<img src="/icon.svg" width="300" height="300" />'
+        b'<img src="/tiny.png" width="48" height="48" />'
+        b'<img data-src="/gallery/hero_full.webp" width="800" height="600" />'
+        b"</body></html>"
+    )
+    t_art, imgs_art = extract_web_page_images(
+        "https://example.com/post/1",
+        opener_factory=_opener_for(_FakeResp(html_imgs, "text/html", "https://example.com/post/1")),
+    )
+    assert t_art == "Article Photos"
+    assert imgs_art == ["https://example.com/gallery/hero_full.webp"]
+
+    # 4. download_single_direct_image preserves existing file untouched when overwrite=False
+    keep_png = tmp_path / "existing_shot.png"
+    keep_png.write_bytes(b"do-not-mutate")
+    saved = download_single_direct_image(
+        "https://example.com/existing_shot.png",
+        tmp_path,
+        "existing_shot",
+        overwrite=False,
+        image_format=ImageFormat.JPG,
+        opener_factory=_opener_for(
+            _FakeResp(b"ignored", "image/png", "https://example.com/existing_shot.png")
+        ),
+    )
+    assert saved == keep_png
+    assert keep_png.read_bytes() == b"do-not-mutate"
+
+    # 5. download_single_direct_image enforces max_bytes and removes .part file
+    with pytest.raises(ValueError, match="maximum allowed size"):
+        download_single_direct_image(
+            "https://example.com/huge.png",
+            tmp_path,
+            "huge",
+            max_bytes=10,
+            opener_factory=_opener_for(
+                _FakeResp(b"X" * 100, "image/png", "https://example.com/huge.png")
+            ),
+        )
+    assert not (tmp_path / "huge.png").exists()
+    assert not (tmp_path / "huge.png.part").exists()
+
+
+def test_phase2_public_ig_cancel_cleanup_audio_only_guard_and_config_clearing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import re
+
+    import gallery_dl
+    from gallery_dl.extractor.common import Extractor
+    from gallery_dl.extractor.message import Message
+
+    from omnidl.ffmpeg_resolver import FFmpegInfo
+    from omnidl.gallery_engine import _extract_kw_author, _extract_kw_title
+    from omnidl.instagram_public import PublicInstagramAlbum, PublicInstagramSlide
+
+    # 1. Metadata helpers handle nested user dicts and long captions
+    assert _extract_kw_author({"user": {"display_name": "Sample Creator"}}) == "Sample Creator"
+    long_title = _extract_kw_title({"caption": "A" * 120 + "\nLine 2"}, fallback="fb")
+    assert long_title.endswith("...")
+    assert len(long_title) == 85
+
+    # 2. Public Instagram carousel cancel cleans up already-downloaded slides (local_saved fix!)
+    out_dir = tmp_path / "ig_cancel"
+    out_dir.mkdir()
+    preexisting = out_dir / "keep_old.jpg"
+    preexisting.write_bytes(b"old-data")
+
+    album = PublicInstagramAlbum(
+        shortcode="SampleCancel1",
+        title="Sample Album",
+        uploader="sample_creator",
+        slides=[
+            PublicInstagramSlide(index=1, url="https://example.com/s1.jpg", is_video=False),
+            PublicInstagramSlide(index=2, url="https://example.com/s2.jpg", is_video=False),
+        ],
+    )
+    monkeypatch.setattr("omnidl.gallery_engine.fetch_instagram_public_album", lambda url, proxy=None: album)
+    cancel_ev = threading.Event()
+
+    def _fake_slide_save(img_url: str, dest_dir: Path, stem: str, **kw: Any) -> Path:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        p = dest_dir / f"{stem}.jpg"
+        p.write_bytes(b"new-slide")
+        cancel_ev.set()
+        return p
+
+    monkeypatch.setattr("omnidl.gallery_engine._download_single_direct_image", _fake_slide_save)
+    res_cancel = download_gallery(
+        DownloadRequest(
+            url="https://www.instagram.com/p/SampleCancel1/",
+            mode=DownloadMode.IMAGE,
+            output_dir=out_dir,
+            playlist_subfolder=False,
+        ),
+        cancel_event=cancel_ev,
+    )
+    assert res_cancel.success is False
+    assert res_cancel.error_category == "cancelled"
+    assert preexisting.is_file()
+    assert not (out_dir / "Sample Album (01).jpg").exists()
+
+    # 3. Public Instagram photo-only post in Audio Only mode returns clean unavailable error (no IndexError!)
+    fake_ff = tmp_path / "ffmpeg.exe"
+    fake_ff.write_bytes(b"ff")
+    ff_info = FFmpegInfo(ffmpeg_path=fake_ff, ffprobe_path=None, source="bundled")
+    monkeypatch.setattr(
+        "omnidl.gallery_engine._download_single_direct_image",
+        lambda img_url, dest_dir, stem, **kw: (
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            or (dest_dir / f"{stem}.jpg").write_bytes(b"photo")
+            and (dest_dir / f"{stem}.jpg")
+        ),
+    )
+    res_audio_photo = download_gallery(
+        DownloadRequest(
+            url="https://www.instagram.com/p/SampleCancel1/",
+            mode=DownloadMode.AUDIO,
+            output_dir=tmp_path / "ig_audio_photo",
+            playlist_subfolder=False,
+        ),
+        ffmpeg_info=ff_info,
+    )
+    assert res_audio_photo.success is False
+    assert res_audio_photo.mode == DownloadMode.AUDIO
+    assert res_audio_photo.error_category == "unavailable"
+
+    # 4. DASH companion audio stream does NOT corrupt playlist_items indexing, and config clears after run!
+    class _FakeMixedDashExtractor(Extractor):
+        category = "sample_dash"
+        subcategory = "post"
+        pattern = re.compile(r"https://example\.com/dash/(\w+)")
+
+        def items(self):
+            yield (Message.Directory, "", {"username": "sample_creator", "title": "Mixed Post"})
+            yield (
+                Message.Url,
+                "https://example.com/item1_video.mp4",
+                {"username": "sample_creator", "extension": "mp4", "filename": "1v"},
+            )
+            yield (
+                Message.Url,
+                "https://example.com/item1_audio.m4a",
+                {"username": "sample_creator", "extension": "m4a", "filename": "1a"},
+            )
+            yield (
+                Message.Url,
+                "https://example.com/item2_photo.jpg",
+                {"username": "sample_creator", "extension": "jpg", "filename": "2p"},
+            )
+
+    class _FakeDownloader:
+        def download(self, url: str, pathfmt: Any) -> bool:
+            pathfmt.build_path()
+            Path(pathfmt.realdirectory).mkdir(parents=True, exist_ok=True)
+            Path(pathfmt.temppath).write_bytes(f"dl:{url}".encode())
+            return True
+
+    monkeypatch.setattr(
+        gallery_dl.extractor, "find", lambda url: _FakeMixedDashExtractor.from_url(url)
+    )
+    monkeypatch.setattr(gallery_dl.job.DownloadJob, "get_downloader", lambda self, s: _FakeDownloader())
+
+    # Picking item #2 must download item2_photo.jpg (NOT item1_audio.m4a!)
+    res_pick2 = download_gallery(
+        DownloadRequest(
+            url="https://example.com/dash/SampleMix1",
+            mode=DownloadMode.IMAGE,
+            output_dir=tmp_path / "dash_pick2",
+            playlist_items="2",
+            proxy="http://proxy.example.com:8080",
+        )
+    )
+    assert res_pick2.success is True
+    assert len(res_pick2.output_files) == 1
+    assert res_pick2.output_files[0].read_bytes() == b"dl:https://example.com/item2_photo.jpg"
+    # gallery_dl global config must be cleared after execution (no leaked proxy/cookies!)
+    assert gallery_dl.config.get(("extractor",), "proxy") is None
+    assert gallery_dl.config.get(("extractor",), "cookies") is None
+
+    # 5. Probe Tier-1 gallery-dl succeeds with multi-item gallery and clears config afterwards
+    info_dash = probe_gallery(
+        "https://example.com/dash/SampleMix1",
+        proxy="http://proxy.example.com:8080",
+    )
+    assert info_dash is not None
+    assert info_dash.is_playlist is True
+    assert info_dash.playlist_count == 2
+    assert gallery_dl.config.get(("extractor",), "proxy") is None
+
+    # 6. Pre-cancelled Audio Only story preserves mode=DownloadMode.AUDIO
+    pre_cancel = threading.Event()
+    pre_cancel.set()
+    res_pre = download_gallery(
+        DownloadRequest(
+            url="https://www.instagram.com/stories/sample_creator/",
+            mode=DownloadMode.AUDIO,
+            output_dir=tmp_path / "story_cancel",
+        ),
+        cancel_event=pre_cancel,
+    )
+    assert res_pre.success is False
+    assert res_pre.error_category == "cancelled"
+    assert res_pre.mode == DownloadMode.AUDIO
+
+    # 7. Empty Instagram Stories probe with cookies raises UnavailableMediaError
+    from omnidl.errors import UnavailableMediaError
+
+    class _EmptyStoryExtractor(Extractor):
+        category = "instagram"
+        subcategory = "stories"
+        pattern = re.compile(r"https://www\.instagram\.com/stories/([^/]+)/")
+
+        def items(self):
+            return iter(())
+
+    monkeypatch.setattr(
+        gallery_dl.extractor, "find", lambda url: _EmptyStoryExtractor.from_url(url)
+    )
+    with pytest.raises(UnavailableMediaError, match="No active Instagram Stories"):
+        probe_gallery(
+            "https://www.instagram.com/stories/sample_creator/",
+            cookies_from_browser="firefox",
+        )
+    assert gallery_dl.config.get(("extractor",), "cookies") is None
+
+
+
 
 
 
