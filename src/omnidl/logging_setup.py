@@ -14,14 +14,21 @@ _CONFIGURED = False
 _REDACT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
-            r"(sessionid|sapisid|psid|sid|csrftoken|auth_token|token|password)\s*[=:]\s*\S+",
+            r"(sessionid|session_id|sapisid|psid|sid|csrftoken|ds_user_id|ig_did|rur|"
+            r"auth_token|access_token|refresh_token|api_key|client_secret|token|password|secret)"
+            r"\s*[=:]\s*\S+",
             re.IGNORECASE,
         ),
         "[REDACTED]",
     ),
     (
+        re.compile(r"(Cookie\s*:\s*)[^\r\n]+", re.IGNORECASE),
+        r"\1[REDACTED]",
+    ),
+    (
         re.compile(
-            r"([A-Za-z]:\\[^\s\"']*cookies[^\s\"']*\.txt|/[^\s\"']*cookies[^\s\"']*\.txt)",
+            r"([A-Za-z]:[\\/][^:\r\n\"']*?cookies[^:\r\n\"']*?\.txt|"
+            r"(?<![A-Za-z0-9_])/(?:[^\s\"']*/)*[^\s\"']*cookies[^\s\"']*\.txt)",
             re.IGNORECASE,
         ),
         "[REDACTED]",
@@ -37,21 +44,35 @@ _REDACT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
+def redact_sensitive_text(text: str) -> str:
+    """Redact credentials, cookies, tokens, and cookie file paths from log text."""
+    redacted = text
+    for pat, repl in _REDACT_PATTERNS:
+        redacted = pat.sub(repl, redacted)
+    return redacted
+
+
 class _PrivacyRedactingFilter(logging.Filter):
     """Redact potential cookies, tokens, proxy credentials, or cookie file paths before writing logs."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         try:
             msg = record.getMessage()
-            redacted = msg
-            for pat, repl in _REDACT_PATTERNS:
-                redacted = pat.sub(repl, redacted)
+            redacted = redact_sensitive_text(msg)
             if redacted != msg:
                 record.msg = redacted
                 record.args = ()
         except Exception:
             pass
         return True
+
+
+class _PrivacyRedactingFormatter(logging.Formatter):
+    """Ensure formatted tracebacks and stack_info are also scrubbed before hitting disk."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        formatted = super().format(record)
+        return redact_sensitive_text(formatted)
 
 
 def get_log_file_path() -> Path:
@@ -83,7 +104,7 @@ def configure_logging(*, level: int = logging.INFO, force: bool = False) -> Path
             encoding="utf-8",
         )
         handler.setFormatter(
-            logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+            _PrivacyRedactingFormatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
         )
         handler.addFilter(_PrivacyRedactingFilter())
         logger.addHandler(handler)

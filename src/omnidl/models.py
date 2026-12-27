@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 from enum import Enum
@@ -115,14 +116,32 @@ def parse_timestamp_to_seconds(token: str) -> float:
     if not token:
         raise ValueError("Empty timestamp")
     if re.fullmatch(r"\d+(?:\.\d+)?", token):
-        return float(token)
+        val = float(token)
+        if not math.isfinite(val) or val < 0:
+            raise ValueError(f"Invalid timestamp: '{token}'.")
+        return val
     parts = token.split(":")
     if len(parts) == 2:
         minutes, seconds = parts
-        return int(minutes) * 60 + float(seconds)
+        if not (re.fullmatch(r"\d+", minutes) and re.fullmatch(r"\d+(?:\.\d+)?", seconds)):
+            raise ValueError(f"Invalid timestamp format: '{token}'. Use SS, MM:SS, or HH:MM:SS.")
+        sec_val = float(seconds)
+        if not math.isfinite(sec_val) or sec_val >= 60:
+            raise ValueError(f"Invalid seconds in timestamp '{token}': must be < 60.")
+        return int(minutes) * 60 + sec_val
     if len(parts) == 3:
         hours, minutes, seconds = parts
-        return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+        if not (
+            re.fullmatch(r"\d+", hours)
+            and re.fullmatch(r"\d+", minutes)
+            and re.fullmatch(r"\d+(?:\.\d+)?", seconds)
+        ):
+            raise ValueError(f"Invalid timestamp format: '{token}'. Use SS, MM:SS, or HH:MM:SS.")
+        min_val = int(minutes)
+        sec_val = float(seconds)
+        if min_val >= 60 or not math.isfinite(sec_val) or sec_val >= 60:
+            raise ValueError(f"Invalid minutes/seconds in timestamp '{token}': must be < 60.")
+        return int(hours) * 3600 + min_val * 60 + sec_val
     raise ValueError(f"Invalid timestamp format: '{token}'. Use SS, MM:SS, or HH:MM:SS.")
 
 
@@ -132,7 +151,11 @@ class ClipRange:
     end: float
 
     def __post_init__(self) -> None:
-        if self.start < 0 or self.end <= self.start:
+        if (
+            not (math.isfinite(self.start) and math.isfinite(self.end))
+            or self.start < 0
+            or self.end <= self.start
+        ):
             raise ValueError(
                 f"Invalid clip range ({self.start}s to {self.end}s): end must be greater than start >= 0."
             )

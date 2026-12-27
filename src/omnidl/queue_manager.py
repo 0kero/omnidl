@@ -170,9 +170,22 @@ class QueueManager:
             if not line or line.startswith("#"):
                 continue
             try:
-                added.append(self.add(line, template_request))
+                url = normalize_url(line)
+                snapshot = replace(template_request, url=url)
+                added.append(
+                    QueueItem(
+                        item_id=uuid.uuid4().hex[:8],
+                        url=url,
+                        platform=detect_platform(url),
+                        request=snapshot,
+                    )
+                )
             except Exception as exc:
                 rejected.append((line, str(exc)))
+        if added:
+            with self._lock:
+                self._items.extend(added)
+            self._notify_change()
         return added, rejected
 
     def remove(self, item_id: str) -> bool:
@@ -284,13 +297,22 @@ class QueueManager:
         """Delete a shared cookies.txt ONLY when every queue item using it succeeded with zero pending/failed."""
         if cookie_path is None:
             return False
-        resolved_target = Path(cookie_path).expanduser().resolve()
+
+        def _safe_resolve(path: Path) -> Path | None:
+            try:
+                return Path(path).expanduser().resolve()
+            except OSError:
+                return None
+
+        resolved_target = _safe_resolve(cookie_path)
+        if resolved_target is None:
+            return False
         with self._lock:
             related = [
                 it
                 for it in self._items
                 if it.request.cookies_file is not None
-                and Path(it.request.cookies_file).expanduser().resolve() == resolved_target
+                and _safe_resolve(it.request.cookies_file) == resolved_target
             ]
             if not related:
                 return False

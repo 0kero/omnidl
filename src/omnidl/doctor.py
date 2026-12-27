@@ -74,7 +74,18 @@ def run_doctor(*, auto_fetch_ffmpeg: bool = False) -> DoctorReport:
         )
     )
 
-    # 3. FFmpeg / FFprobe
+    # 4. Pillow (Image format conversion for Image mode)
+    pil_ver = _pkg_version("PIL", "Pillow")
+    checks.append(
+        CheckItem(
+            name="Pillow (Image format conversion)",
+            status="ok" if pil_ver else "warn",
+            detail=f"v{pil_ver}" if pil_ver else "Not installed (Image mode keeps original format only)",
+            fix_hint=None if pil_ver else "pip install Pillow",
+        )
+    )
+
+    # 5. FFmpeg / FFprobe
     ff = resolve_ffmpeg(auto_fetch=auto_fetch_ffmpeg)
     if ff.available:
         probe_note = " + ffprobe" if ff.has_ffprobe else " (ffprobe missing)"
@@ -107,7 +118,7 @@ def run_doctor(*, auto_fetch_ffmpeg: bool = False) -> DoctorReport:
                 )
             )
 
-    # 4. JavaScript Runtime (Deno / Node — required by yt-dlp-ejs for full YouTube formats)
+    # 6. JavaScript Runtime (Deno / Node — required by yt-dlp-ejs for full YouTube formats)
     js_rt = resolve_js_runtime()
     checks.append(
         CheckItem(
@@ -122,7 +133,7 @@ def run_doctor(*, auto_fetch_ffmpeg: bool = False) -> DoctorReport:
         )
     )
 
-    # 5. curl_cffi (TLS impersonation for Cloudflare/TikTok/anti-bot sites)
+    # 7. curl_cffi (TLS impersonation for Cloudflare/TikTok/anti-bot sites)
     cffi_ver = _pkg_version("curl_cffi", "curl-cffi")
     checks.append(
         CheckItem(
@@ -133,7 +144,7 @@ def run_doctor(*, auto_fetch_ffmpeg: bool = False) -> DoctorReport:
         )
     )
 
-    # 5. Mutagen (audio metadata + embedded cover art)
+    # 8. Mutagen (audio metadata + embedded cover art)
     mutagen_ver = _pkg_version("mutagen")
     checks.append(
         CheckItem(
@@ -144,7 +155,7 @@ def run_doctor(*, auto_fetch_ffmpeg: bool = False) -> DoctorReport:
         )
     )
 
-    # 6. Rich (Terminal UI)
+    # 9. Rich (Terminal UI)
     rich_ver = _pkg_version("rich")
     checks.append(
         CheckItem(
@@ -155,7 +166,7 @@ def run_doctor(*, auto_fetch_ffmpeg: bool = False) -> DoctorReport:
         )
     )
 
-    # 7. pywebview (Modern Desktop GUI)
+    # 10. pywebview (Modern Desktop GUI)
     wv_ver = _pkg_version("webview", "pywebview")
     checks.append(
         CheckItem(

@@ -149,6 +149,11 @@ def normalize_url(raw: str) -> str:
     return cleaned
 
 
+def _host_matches(host: str, domain: str) -> bool:
+    """Return True if host is an exact match or subdomain of domain."""
+    return host == domain or host.endswith(f".{domain}")
+
+
 def detect_platform(url: str) -> str:
     """Return a human-friendly platform name for the URL."""
     parsed = urlparse(url)
@@ -158,7 +163,7 @@ def detect_platform(url: str) -> str:
 
     for platform, domains in PLATFORM_PATTERNS:
         for domain in domains:
-            if host == domain or host.endswith(f".{domain}"):
+            if _host_matches(host, domain):
                 return platform
 
     if is_direct_image_url(url):
@@ -187,7 +192,7 @@ def is_image_first_url(url: str) -> bool:
     host = (parsed.hostname or "").lower()
     if host.startswith("www."):
         host = host[4:]
-    if any(host == d or host.endswith(f".{d}") for d in IMAGE_FIRST_DOMAINS):
+    if any(_host_matches(host, d) for d in IMAGE_FIRST_DOMAINS):
         return True
     return is_direct_image_url(url)
 
@@ -200,7 +205,7 @@ def suggest_download_mode(url: str) -> DownloadMode:
         host = host[4:]
 
     for domain in AUDIO_FIRST_DOMAINS:
-        if host == domain or host.endswith(f".{domain}"):
+        if _host_matches(host, domain):
             return DownloadMode.AUDIO
 
     path = parsed.path.lower()
@@ -234,9 +239,9 @@ def has_playlist_context(url: str) -> tuple[bool, bool]:
     path = parsed.path.lower().rstrip("/")
     query = parse_qs(parsed.query)
 
-    if any(d in host for d in ("youtube.com", "youtu.be")):
+    if any(_host_matches(host, d) for d in ("youtube.com", "youtu.be")):
         has_list = bool(query.get("list"))
-        has_video = bool(query.get("v")) or "youtu.be" in host or "/shorts/" in path
+        has_video = bool(query.get("v")) or _host_matches(host, "youtu.be") or "/shorts/" in path
         if path.endswith("/playlist") and has_list:
             return True, False
         if has_list and has_video:
@@ -246,16 +251,16 @@ def has_playlist_context(url: str) -> tuple[bool, bool]:
         ):
             return True, False
 
-    if "soundcloud.com" in host and "/sets/" in path:
+    if _host_matches(host, "soundcloud.com") and "/sets/" in path:
         return True, False
 
-    if "vimeo.com" in host and ("/album/" in path or "/showcase/" in path):
+    if _host_matches(host, "vimeo.com") and ("/album/" in path or "/showcase/" in path):
         return True, False
 
-    if "spotify.com" in host and ("/playlist/" in path or "/album/" in path):
+    if _host_matches(host, "spotify.com") and ("/playlist/" in path or "/album/" in path):
         return True, False
 
-    if "instagram.com" in host and path.startswith("/stories/"):
+    if _host_matches(host, "instagram.com") and path.startswith("/stories/"):
         parts = [p for p in path.split("/") if p]
         # /stories/<username> (all active stories) or /stories/highlights/<id>
         if len(parts) == 2 or (len(parts) >= 3 and parts[1] == "highlights"):
@@ -271,7 +276,7 @@ def to_canonical_playlist_url(url: str) -> str:
     """
     parsed = urlparse(url)
     host = (parsed.hostname or "").lower()
-    if not any(d in host for d in ("youtube.com", "youtu.be")):
+    if not any(_host_matches(host, d) for d in ("youtube.com", "youtu.be")):
         return url
     query = parse_qs(parsed.query)
     list_ids = query.get("list")
@@ -281,7 +286,7 @@ def to_canonical_playlist_url(url: str) -> str:
     if not list_id or list_id.upper().startswith("RD"):
         return url
     scheme = parsed.scheme or "https"
-    base_host = "music.youtube.com" if "music.youtube.com" in host else "www.youtube.com"
+    base_host = "music.youtube.com" if _host_matches(host, "music.youtube.com") else "www.youtube.com"
     return f"{scheme}://{base_host}/playlist?list={list_id}"
 
 

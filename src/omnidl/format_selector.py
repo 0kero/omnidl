@@ -167,6 +167,8 @@ def parse_rate_limit(spec: str | None) -> int | None:
     if not match:
         raise ValueError(f"Invalid rate limit '{spec}'. Examples: '500K', '2M', '5.5M'.")
     amount = float(match.group(1))
+    if amount <= 0:
+        raise ValueError(f"Rate limit '{spec}' must be greater than 0. Examples: '500K', '2M'.")
     unit = match.group(2)
     multipliers = {"": 1, "K": 1024, "M": 1024**2, "G": 1024**3}
     return max(1, int(amount * multipliers[unit]))
@@ -264,7 +266,7 @@ def build_ytdlp_options(
         "continuedl": True,
         "retries": request.retries,
         "fragment_retries": request.retries,
-        "concurrent_fragment_downloads": max(1, request.concurrent_fragments),
+        "concurrent_fragment_downloads": max(1, min(16, int(request.concurrent_fragments))),
         "windowsfilenames": True,
         "overwrites": request.overwrite,
         "quiet": True,

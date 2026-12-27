@@ -5,7 +5,9 @@ from __future__ import annotations
 import contextlib
 import csv
 import json
+import os
 import sqlite3
+import tempfile
 import threading
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -51,7 +53,7 @@ def _summarize_format(request: DownloadRequest, result: DownloadResult) -> str:
     if result.mode == DownloadMode.IMAGE:
         count = len(result.output_files)
         return f"{count} photo{'s' if count != 1 else ''}"
-    if request.mode == DownloadMode.AUDIO:
+    if result.mode == DownloadMode.AUDIO:
         br = "VBR" if request.audio_bitrate == "0" else f"{request.audio_bitrate}k"
         return f"{request.audio_format.value.upper()} ({br})"
     container = "MP4" if request.compat_mp4 else "Raw"
@@ -165,8 +167,16 @@ class HistoryStore:
         clauses: list[str] = []
         params: list[object] = []
         if search and search.strip():
-            like = f"%{search.strip()}%"
-            clauses.append("(title LIKE ? OR url LIKE ? OR platform LIKE ?)")
+            escaped = (
+                search.strip()
+                .replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_")
+            )
+            like = f"%{escaped}%"
+            clauses.append(
+                "(title LIKE ? ESCAPE '\\' OR url LIKE ? ESCAPE '\\' OR platform LIKE ? ESCAPE '\\')"
+            )
             params.extend([like, like, like])
         if status and status.strip():
             clauses.append("status = ?")
@@ -181,7 +191,12 @@ class HistoryStore:
 
         entries: list[HistoryEntry] = []
         for row in rows:
-            raw_paths = json.loads(row["file_paths_json"] or "[]")
+            try:
+                raw_paths = json.loads(row["file_paths_json"] or "[]")
+            except (json.JSONDecodeError, TypeError):
+                raw_paths = []
+            if not isinstance(raw_paths, list):
+                raw_paths = []
             entries.append(
                 HistoryEntry(
                     id=int(row["id"]),
@@ -217,70 +232,79 @@ class HistoryStore:
             return int(row[0]) if row else 0
 
     def export_entries(self, dest_path: Path, *, fmt: str = "json", limit: int = 10000) -> int:
-        """Export recorded history entries to a JSON or CSV file."""
+        """Atomically export recorded history entries to a JSON or CSV file."""
+        normalized_fmt = fmt.strip().lower()
+        if normalized_fmt not in ("json", "csv"):
+            raise ValueError(f"Unsupported export format '{fmt}'. Choose 'json' or 'csv'.")
+
         entries = self.list_entries(limit=limit)
         dest_path.parent.mkdir(parents=True, exist_ok=True)
-        normalized_fmt = fmt.strip().lower()
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=".history_export_", suffix=f".{normalized_fmt}.tmp", dir=str(dest_path.parent)
+        )
+        tmp_path = Path(tmp_name)
 
-        if normalized_fmt == "json":
-            payload = [
-                {
-                    "id": e.id,
-                    "created_at": e.created_at,
-                    "url": e.url,
-                    "title": e.title,
-                    "platform": e.platform,
-                    "mode": e.mode,
-                    "format_summary": e.format_summary,
-                    "status": e.status,
-                    "file_paths": [str(p) for p in e.file_paths],
-                    "total_size_bytes": e.total_size_bytes,
-                    "elapsed_seconds": e.elapsed_seconds,
-                    "extractor_used": e.extractor_used,
-                    "error_message": e.error_message,
-                }
-                for e in entries
-            ]
-            dest_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        try:
+            if normalized_fmt == "json":
+                payload = [
+                    {
+                        "id": e.id,
+                        "created_at": e.created_at,
+                        "url": e.url,
+                        "title": e.title,
+                        "platform": e.platform,
+                        "mode": e.mode,
+                        "format_summary": e.format_summary,
+                        "status": e.status,
+                        "file_paths": [str(p) for p in e.file_paths],
+                        "total_size_bytes": e.total_size_bytes,
+                        "elapsed_seconds": e.elapsed_seconds,
+                        "extractor_used": e.extractor_used,
+                        "error_message": e.error_message,
+                    }
+                    for e in entries
+                ]
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(json.dumps(payload, indent=2, ensure_ascii=False))
+            else:
+                fieldnames = [
+                    "id",
+                    "created_at",
+                    "status",
+                    "platform",
+                    "mode",
+                    "format_summary",
+                    "title",
+                    "url",
+                    "total_size_bytes",
+                    "elapsed_seconds",
+                    "extractor_used",
+                    "file_paths",
+                    "error_message",
+                ]
+                with os.fdopen(fd, "w", newline="", encoding="utf-8-sig") as fh:
+                    writer = csv.DictWriter(fh, fieldnames=fieldnames)
+                    writer.writeheader()
+                    for e in entries:
+                        writer.writerow(
+                            {
+                                "id": e.id,
+                                "created_at": e.created_at,
+                                "status": _sanitize_csv_cell(e.status),
+                                "platform": _sanitize_csv_cell(e.platform),
+                                "mode": _sanitize_csv_cell(e.mode),
+                                "format_summary": _sanitize_csv_cell(e.format_summary),
+                                "title": _sanitize_csv_cell(e.title),
+                                "url": _sanitize_csv_cell(e.url),
+                                "total_size_bytes": e.total_size_bytes,
+                                "elapsed_seconds": e.elapsed_seconds,
+                                "extractor_used": _sanitize_csv_cell(e.extractor_used),
+                                "file_paths": _sanitize_csv_cell("; ".join(str(p) for p in e.file_paths)),
+                                "error_message": _sanitize_csv_cell(e.error_message or ""),
+                            }
+                        )
+            tmp_path.replace(dest_path)
             return len(entries)
-
-        if normalized_fmt == "csv":
-            fieldnames = [
-                "id",
-                "created_at",
-                "status",
-                "platform",
-                "mode",
-                "format_summary",
-                "title",
-                "url",
-                "total_size_bytes",
-                "elapsed_seconds",
-                "extractor_used",
-                "file_paths",
-                "error_message",
-            ]
-            with dest_path.open("w", newline="", encoding="utf-8-sig") as fh:
-                writer = csv.DictWriter(fh, fieldnames=fieldnames)
-                writer.writeheader()
-                for e in entries:
-                    writer.writerow(
-                        {
-                            "id": e.id,
-                            "created_at": e.created_at,
-                            "status": _sanitize_csv_cell(e.status),
-                            "platform": _sanitize_csv_cell(e.platform),
-                            "mode": _sanitize_csv_cell(e.mode),
-                            "format_summary": _sanitize_csv_cell(e.format_summary),
-                            "title": _sanitize_csv_cell(e.title),
-                            "url": _sanitize_csv_cell(e.url),
-                            "total_size_bytes": e.total_size_bytes,
-                            "elapsed_seconds": e.elapsed_seconds,
-                            "extractor_used": _sanitize_csv_cell(e.extractor_used),
-                            "file_paths": _sanitize_csv_cell("; ".join(str(p) for p in e.file_paths)),
-                            "error_message": _sanitize_csv_cell(e.error_message or ""),
-                        }
-                    )
-            return len(entries)
-
-        raise ValueError(f"Unsupported export format '{fmt}'. Choose 'json' or 'csv'.")
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise

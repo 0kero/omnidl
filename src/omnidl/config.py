@@ -52,10 +52,46 @@ class UserConfig:
     last_app_update_check_ts: float = 0.0
 
     def __post_init__(self) -> None:
-        if not self.output_dir:
+        if not isinstance(self.output_dir, str) or not self.output_dir.strip():
             self.output_dir = str(default_downloads_dir())
+        theme_clean = self.theme.strip().lower() if isinstance(self.theme, str) else ""
+        self.theme = theme_clean if theme_clean in ("dark", "light") else "dark"
         # Graphite Indigo is OmniDL's single signature palette; normalize any legacy saved value
         self.palette = "indigo"
+
+        try:
+            self.default_mode = DownloadMode(str(self.default_mode).strip().lower()).value
+        except ValueError:
+            self.default_mode = DownloadMode.VIDEO.value
+
+        try:
+            self.default_quality = VideoQuality.parse(str(self.default_quality)).value
+        except ValueError:
+            self.default_quality = VideoQuality.BEST.value
+
+        try:
+            self.default_audio_format = AudioFormat.parse(str(self.default_audio_format)).value
+        except ValueError:
+            self.default_audio_format = AudioFormat.MP3.value
+
+        try:
+            self.default_image_format = ImageFormat.parse(str(self.default_image_format)).value
+        except ValueError:
+            self.default_image_format = ImageFormat.ORIGINAL.value
+
+        try:
+            self.concurrent_fragments = max(1, min(16, int(self.concurrent_fragments)))
+        except (TypeError, ValueError):
+            self.concurrent_fragments = 4
+
+        if isinstance(self.default_subtitle_langs, str):
+            parsed_langs = [x.strip().lower() for x in self.default_subtitle_langs.split(",") if x.strip()]
+            self.default_subtitle_langs = parsed_langs or ["en", "ar"]
+        elif isinstance(self.default_subtitle_langs, list):
+            parsed_langs = [str(x).strip().lower() for x in self.default_subtitle_langs if str(x).strip()]
+            self.default_subtitle_langs = parsed_langs or ["en", "ar"]
+        else:
+            self.default_subtitle_langs = ["en", "ar"]
 
     @property
     def output_path(self) -> Path:

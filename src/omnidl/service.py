@@ -224,11 +224,38 @@ class OmniDLService:
         valid_fields = set(UserConfig.__dataclass_fields__.keys())
         valid_themes = {"dark", "light"}
         valid_palettes = {"indigo"}
+        valid_browsers = {"chrome", "edge", "firefox", "brave", "opera", "vivaldi", "chromium", "safari"}
         valid_proxy_schemes = ("http://", "https://", "socks4://", "socks4a://", "socks5://", "socks5h://")
         for key, value in patch.items():
             if key not in valid_fields:
                 raise ValueError(f"Unknown setting '{key}'.")
-            if key == "default_subtitle_langs":
+            if key == "output_dir":
+                clean_dir = str(value or "").strip()
+                if not clean_dir:
+                    raise ValueError("Output directory cannot be empty.")
+                value = clean_dir
+            elif key == "default_mode":
+                try:
+                    value = DownloadMode(str(value or "").strip().lower()).value
+                except ValueError as exc:
+                    raise ValueError(
+                        f"Invalid default mode '{value}'. Choose 'video', 'audio', or 'image'."
+                    ) from exc
+            elif key == "default_quality":
+                value = VideoQuality.parse(str(value or "")).value
+            elif key == "default_audio_format":
+                value = AudioFormat.parse(str(value or "")).value
+            elif key == "default_audio_bitrate":
+                raw_br = str(value or "").strip().lower().rstrip("k")
+                if raw_br in ("0", "vbr"):
+                    value = "0"
+                elif raw_br.isdigit() and 32 <= int(raw_br) <= 512:
+                    value = raw_br
+                else:
+                    raise ValueError(
+                        f"Invalid audio bitrate '{value}'. Choose '0' (VBR) or 32–512 kbps."
+                    )
+            elif key == "default_subtitle_langs":
                 value = normalize_subtitle_langs(value)
             elif key in ("default_subtitles", "short_video_best_quality"):
                 value = bool(value)
@@ -271,7 +298,16 @@ class OmniDLService:
                     value = None
             elif key == "cookies_from_browser":
                 raw_browser = str(value).strip().lower() if value is not None else ""
-                value = raw_browser or None
+                if raw_browser in ("", "none", "off"):
+                    value = None
+                else:
+                    base_browser = raw_browser.split(":", 1)[0]
+                    if base_browser not in valid_browsers:
+                        allowed = ", ".join(sorted(valid_browsers))
+                        raise ValueError(
+                            f"Unsupported browser '{value}'. Choose from: {allowed}."
+                        )
+                    value = raw_browser
             elif key == "default_image_format":
                 value = ImageFormat.parse(str(value or "original")).value
             elif key == "sponsorblock":
@@ -423,7 +459,9 @@ class OmniDLService:
             ),
             proxy=payload.get("proxy") or cfg.default_proxy,
             rate_limit=payload.get("rate_limit") or cfg.default_rate_limit,
-            concurrent_fragments=int(payload.get("concurrent_fragments", cfg.concurrent_fragments)),
+            concurrent_fragments=max(
+                1, min(16, int(payload.get("concurrent_fragments", cfg.concurrent_fragments)))
+            ),
             ffmpeg_location=payload.get("ffmpeg_location") or cfg.ffmpeg_location,
             overwrite=bool(payload.get("overwrite", False)),
         )
@@ -508,6 +546,8 @@ class OmniDLService:
                 "current_version": eng_chk.current_version,
                 "latest_version": eng_chk.latest_version,
                 "update_available": eng_chk.update_available,
+                "gallery_dl_current": eng_chk.gallery_dl_current,
+                "gallery_dl_latest": eng_chk.gallery_dl_latest,
                 "error": eng_chk.error,
             }
         app_chk = check_for_app_update(self._app_version)

@@ -6,8 +6,11 @@ import contextlib
 import os
 import shutil
 import sys
+import threading
 from dataclasses import dataclass
 from pathlib import Path
+
+_PATH_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -18,11 +21,11 @@ class FFmpegInfo:
 
     @property
     def available(self) -> bool:
-        return self.ffmpeg_path is not None and self.ffmpeg_path.exists()
+        return self.ffmpeg_path is not None and self.ffmpeg_path.is_file()
 
     @property
     def has_ffprobe(self) -> bool:
-        return self.ffprobe_path is not None and self.ffprobe_path.exists()
+        return self.ffprobe_path is not None and self.ffprobe_path.is_file()
 
     @property
     def ytdlp_location(self) -> str | None:
@@ -84,26 +87,27 @@ def ensure_ffmpeg_on_path(info: FFmpegInfo) -> bool:
         return False
 
     bin_dir = str(info.ffmpeg_path.parent)
-    current_path = os.environ.get("PATH", "")
-    parts = [p for p in current_path.split(os.pathsep) if p]
-    if not parts or os.path.normcase(parts[0]) != os.path.normcase(bin_dir):
-        filtered = [p for p in parts if os.path.normcase(p) != os.path.normcase(bin_dir)]
-        os.environ["PATH"] = os.pathsep.join([bin_dir, *filtered])
+    with _PATH_LOCK:
+        current_path = os.environ.get("PATH", "")
+        parts = [p for p in current_path.split(os.pathsep) if p]
+        if not parts or os.path.normcase(parts[0]) != os.path.normcase(bin_dir):
+            filtered = [p for p in parts if os.path.normcase(p) != os.path.normcase(bin_dir)]
+            os.environ["PATH"] = os.pathsep.join([bin_dir, *filtered])
 
-    # Clear cached FFmpeg version probe in yt-dlp and propagate location to ContextVar
-    ff_mod = sys.modules.get("yt_dlp.postprocessor.ffmpeg")
-    if ff_mod is not None:
-        ff_cls = getattr(ff_mod, "FFmpegPostProcessor", None)
-        if ff_cls is not None:
-            if hasattr(ff_cls, "_version_cache") and isinstance(ff_cls._version_cache, dict):
-                ff_cls._version_cache.clear()
-                ff_cls._version_cache[None] = None
-            if hasattr(ff_cls, "_features_cache") and isinstance(ff_cls._features_cache, dict):
-                ff_cls._features_cache.clear()
-            ctx_var = getattr(ff_cls, "_ffmpeg_location", None)
-            if ctx_var is not None and info.ytdlp_location:
-                with contextlib.suppress(Exception):
-                    ctx_var.set(info.ytdlp_location)
+        # Clear cached FFmpeg version probe in yt-dlp and propagate location to ContextVar
+        ff_mod = sys.modules.get("yt_dlp.postprocessor.ffmpeg")
+        if ff_mod is not None:
+            ff_cls = getattr(ff_mod, "FFmpegPostProcessor", None)
+            if ff_cls is not None:
+                if hasattr(ff_cls, "_version_cache") and isinstance(ff_cls._version_cache, dict):
+                    ff_cls._version_cache.clear()
+                    ff_cls._version_cache[None] = None
+                if hasattr(ff_cls, "_features_cache") and isinstance(ff_cls._features_cache, dict):
+                    ff_cls._features_cache.clear()
+                ctx_var = getattr(ff_cls, "_ffmpeg_location", None)
+                if ctx_var is not None and info.ytdlp_location:
+                    with contextlib.suppress(Exception):
+                        ctx_var.set(info.ytdlp_location)
 
     return True
 

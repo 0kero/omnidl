@@ -111,6 +111,14 @@ def deserialize_download_request(raw: str, fallback_url: str) -> DownloadRequest
 
     archive_raw = data.get("archive_file")
     out_raw = data.get("output_dir")
+    raw_proxy = data.get("proxy")
+    safe_proxy = None if _proxy_has_credentials(raw_proxy) else raw_proxy
+
+    def _safe_int(val: Any, default: int, lo: int, hi: int) -> int:
+        try:
+            return max(lo, min(hi, int(val)))
+        except (TypeError, ValueError):
+            return default
 
     return DownloadRequest(
         url=str(data.get("url") or fallback_url),
@@ -135,11 +143,11 @@ def deserialize_download_request(raw: str, fallback_url: str) -> DownloadRequest
         cookies_from_browser=data.get("cookies_from_browser"),
         cookies_file=None,
         auto_delete_cookies_file=False,
-        proxy=data.get("proxy"),
+        proxy=safe_proxy,
         rate_limit=data.get("rate_limit"),
         archive_file=Path(archive_raw) if archive_raw else None,
-        concurrent_fragments=int(data.get("concurrent_fragments", 4)),
-        retries=int(data.get("retries", 5)),
+        concurrent_fragments=_safe_int(data.get("concurrent_fragments"), 4, 1, 16),
+        retries=_safe_int(data.get("retries"), 5, 0, 50),
         impersonate=bool(data.get("impersonate", True)),
         allow_fallback_extractor=bool(data.get("allow_fallback_extractor", True)),
         ffmpeg_location=data.get("ffmpeg_location"),

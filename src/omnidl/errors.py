@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import re
+
+_DRM_WORD_RE = re.compile(r"\bdrm\b")
+
 
 class OmniDLError(Exception):
     """Base error with category and actionable remediation advice."""
@@ -128,10 +132,9 @@ def classify_error(exc: Exception | str) -> OmniDLError:
             original_error=orig,
         )
 
-    if any(
+    if _DRM_WORD_RE.search(lower) or any(
         token in lower
         for token in (
-            "drm",
             "widevine",
             "playready",
             "fairplay",
@@ -233,7 +236,12 @@ def classify_error(exc: Exception | str) -> OmniDLError:
     if any(
         token in lower
         for token in (
-            "429",
+            "http error 429",
+            "error 429",
+            "status 429",
+            "429 too many",
+            "'429 ",
+            '"429 ',
             "too many requests",
             "rate limit",
             "ratelimit",
@@ -249,7 +257,7 @@ def classify_error(exc: Exception | str) -> OmniDLError:
     if "impersonate" in lower and ("not available" in lower or "impersonation" in lower):
         return MissingDependencyError(
             f"Browser TLS impersonation dependency (curl-cffi) is required for this site ({raw}).",
-            suggestion="Install curl-cffi ('pip install curl-cffi') and rebuild OmniDL.exe.",
+            suggestion="Install curl-cffi ('pip install curl-cffi') or download the latest official OmniDL desktop release.",
             original_error=orig,
         )
 
@@ -276,7 +284,9 @@ def classify_error(exc: Exception | str) -> OmniDLError:
             "has been deleted",
             "account associated with this video has been terminated",
             "http error 404",
+            "404 not found",
             "http error 410",
+            "410 gone",
             "no video formats found",
             "channel does not exist",
             "page does not exist",
@@ -300,7 +310,12 @@ def classify_error(exc: Exception | str) -> OmniDLError:
             "name resolution",
             "temporary failure in name resolution",
             "network is unreachable",
-            "ssl",
+            "ssl:",
+            "ssl ",
+            "sslerror",
+            "ssl_",
+            "certificate verify failed",
+            "tls handshake",
             "eof occurred in violation of protocol",
             "unable to download webpage",
         )
@@ -320,7 +335,7 @@ def classify_error(exc: Exception | str) -> OmniDLError:
     ):
         return UnsupportedSiteError(
             f"No media stream could be extracted from this URL ({raw}).",
-            suggestion="Make sure the link points directly to a page containing a video or audio stream.",
+            suggestion="Make sure the link points directly to a page containing a video, audio, or image media stream.",
             original_error=orig,
         )
 
