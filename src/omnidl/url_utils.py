@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 from .errors import InvalidURLError
 from .models import DownloadMode
@@ -109,6 +110,25 @@ _WINDOWS_RESERVED_NAMES = frozenset(
 )
 
 
+def parse_browser_cookie_spec(spec: str) -> tuple[str, ...]:
+    """Parse 'browser' or 'browser:Profile Name' into a yt-dlp/gallery-dl cookies tuple.
+
+    Lowercases only the browser name while preserving exact case of profile names
+    (e.g. 'Chrome:Profile 1' -> ('chrome', 'Profile 1')).
+    """
+    cleaned = spec.strip()
+    if not cleaned:
+        return ()
+    if ":" in cleaned:
+        browser, profile = cleaned.split(":", 1)
+        b = browser.strip().lower()
+        p = profile.strip()
+        if b and p:
+            return (b, p)
+        return (b,) if b else ()
+    return (cleaned.lower(),)
+
+
 def normalize_url(raw: str) -> str:
     """Clean and validate an input URL, expanding @username shorthand to Instagram Stories."""
     cleaned = raw.strip().strip('"').strip("'").strip()
@@ -131,16 +151,30 @@ def normalize_url(raw: str) -> str:
                 suggestion="Provide a valid http:// or https:// link.",
             )
 
-    parsed = urlparse(cleaned)
+    try:
+        parsed = urlparse(cleaned)
+        host = parsed.hostname
+    except ValueError as exc:
+        raise InvalidURLError(
+            f"Malformed URL: '{raw}'.",
+            suggestion="Check for typos or invalid brackets in the link.",
+        ) from exc
+
     if parsed.scheme.lower() not in ("http", "https"):
         raise InvalidURLError(
             f"Unsupported URL scheme '{parsed.scheme}'. Only http and https are allowed.",
             suggestion="Provide a web URL starting with https://.",
         )
 
-    if (
-        not parsed.netloc or "." not in parsed.netloc.split(":")[0]
-    ) and parsed.hostname not in ("localhost", "127.0.0.1"):
+    is_ip = False
+    if host:
+        try:
+            ipaddress.ip_address(host)
+            is_ip = True
+        except ValueError:
+            is_ip = False
+
+    if not host or (not is_ip and host != "localhost" and "." not in host):
         raise InvalidURLError(
             f"URL is missing a valid hostname: '{raw}'.",
             suggestion="Check for typos in the link.",
@@ -287,7 +321,7 @@ def to_canonical_playlist_url(url: str) -> str:
         return url
     scheme = parsed.scheme or "https"
     base_host = "music.youtube.com" if _host_matches(host, "music.youtube.com") else "www.youtube.com"
-    return f"{scheme}://{base_host}/playlist?list={list_id}"
+    return f"{scheme}://{base_host}/playlist?list={quote(list_id, safe='')}"
 
 
 def indices_to_playlist_items(indices: list[int]) -> str:
@@ -307,6 +341,9 @@ def indices_to_playlist_items(indices: list[int]) -> str:
     return ",".join(ranges)
 
 
+MAX_PLAYLIST_ITEMS_EXPANDED = 10_000
+
+
 def parse_playlist_items(spec: str, *, max_items: int | None = None) -> list[int]:
     """Parse a yt-dlp-style playlist item spec like '1-5, 8, 10-12' into sorted 1-based indices."""
     cleaned = spec.strip()
@@ -321,22 +358,27 @@ def parse_playlist_items(spec: str, *, max_items: int | None = None) -> list[int
             continue
         if "-" in token:
             bounds = token.split("-", 1)
-            if not (bounds[0].strip().isdigit() and bounds[1].strip().isdigit()):
+            lo_str, hi_str = bounds[0].strip(), bounds[1].strip()
+            if not (lo_str.isascii() and lo_str.isdigit() and hi_str.isascii() and hi_str.isdigit()):
                 raise ValueError(
                     f"Invalid playlist range '{token}'. Use numbers like '1-5' or '1-3,7,10-12'."
                 )
-            start, end = int(bounds[0].strip()), int(bounds[1].strip())
+            start, end = int(lo_str), int(hi_str)
             if start < 1 or end < start:
                 raise ValueError(
                     f"Invalid playlist range '{token}': end must be >= start >= 1."
                 )
             upper = min(end, max_items) if max_items is not None else end
+            if upper >= start and (len(indices) + (upper - start + 1)) > MAX_PLAYLIST_ITEMS_EXPANDED:
+                raise ValueError(
+                    f"Playlist selection exceeds maximum allowed size ({MAX_PLAYLIST_ITEMS_EXPANDED} items)."
+                )
             for idx in range(start, upper + 1):
                 if idx not in seen:
                     seen.add(idx)
                     indices.append(idx)
         else:
-            if not token.isdigit():
+            if not (token.isascii() and token.isdigit()):
                 raise ValueError(
                     f"Invalid playlist item '{token}'. Use positive integers or ranges like '1-5,8'."
                 )
@@ -344,6 +386,10 @@ def parse_playlist_items(spec: str, *, max_items: int | None = None) -> list[int
             if idx < 1:
                 raise ValueError("Playlist item indices must start at 1.")
             if (max_items is None or idx <= max_items) and idx not in seen:
+                if len(indices) >= MAX_PLAYLIST_ITEMS_EXPANDED:
+                    raise ValueError(
+                        f"Playlist selection exceeds maximum allowed size ({MAX_PLAYLIST_ITEMS_EXPANDED} items)."
+                    )
                 seen.add(idx)
                 indices.append(idx)
 
@@ -360,24 +406,37 @@ def sanitize_filename(name: str, max_length: int = 160) -> str:
         cleaned = "media"
     if len(cleaned) > max_length:
         cleaned = cleaned[:max_length].rstrip(" .")
-    stem = cleaned.split(".")[0].upper()
+    stem = cleaned.split(".")[0].rstrip(" ").upper()
     if stem in _WINDOWS_RESERVED_NAMES:
         cleaned = f"_{cleaned}"
     return cleaned
 
 
-def load_urls_from_file(path: Path) -> list[str]:
-    """Read URLs from a text file, ignoring empty lines and '#' comments."""
+def load_urls_from_file(
+    path: Path,
+    *,
+    warnings_out: list[str] | None = None,
+) -> list[str]:
+    """Read URLs from a text file, ignoring empty lines and '#' comments.
+
+    If warnings_out is provided, invalid lines are skipped and recorded there instead of aborting.
+    """
     if not path.exists():
         raise FileNotFoundError(f"Batch file not found: {path}")
 
     urls: list[str] = []
     seen: set[str] = set()
-    for line in path.read_text(encoding="utf-8-sig").splitlines():
+    for line_no, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), start=1):
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        normalized = normalize_url(stripped)
+        try:
+            normalized = normalize_url(stripped)
+        except InvalidURLError as exc:
+            if warnings_out is not None:
+                warnings_out.append(f"{path.name}:{line_no}: {exc}")
+                continue
+            raise
         if normalized not in seen:
             seen.add(normalized)
             urls.append(normalized)

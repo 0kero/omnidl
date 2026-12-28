@@ -65,6 +65,7 @@ class QueueManager:
         self._on_queue_idle = on_queue_idle
 
         self._lock = threading.RLock()
+        self._persist_lock = threading.Lock()
         self._items: list[QueueItem] = []
         self._worker: threading.Thread | None = None
         self._active_cancel: threading.Event | None = None
@@ -72,6 +73,21 @@ class QueueManager:
 
         if self._store is not None:
             self._load_persisted()
+
+    def set_callbacks(
+        self,
+        *,
+        on_change: Callable[[], None] | None = None,
+        on_progress: Callable[[QueueItem, ProgressEvent], None] | None = None,
+        on_item_finished: Callable[[QueueItem, DownloadResult], None] | None = None,
+        on_queue_idle: Callable[[], None] | None = None,
+    ) -> None:
+        """Attach or update UI event callbacks without creating a duplicate QueueManager."""
+        with self._lock:
+            self._on_change = on_change
+            self._on_progress = on_progress
+            self._on_item_finished = on_item_finished
+            self._on_queue_idle = on_queue_idle
 
     def _load_persisted(self) -> None:
         if self._store is None:
@@ -105,22 +121,27 @@ class QueueManager:
     def _persist(self) -> None:
         if self._store is None:
             return
-        with self._lock:
-            rows = [
-                {
-                    "item_id": it.item_id,
-                    "url": it.url,
-                    "platform": it.platform,
-                    "title": it.title,
-                    "status": it.status,
-                    "progress_percent": it.progress_percent,
-                    "progress_message": it.progress_message,
-                    "request_json": serialize_download_request(it.request),
-                }
-                for it in self._items
-            ]
-        with contextlib.suppress(Exception):
-            self._store.save_rows(rows)
+        # Serialize persistence so an older snapshot can never overwrite a newer one
+        with self._persist_lock:
+            with self._lock:
+                rows = [
+                    {
+                        "item_id": it.item_id,
+                        "url": it.url,
+                        "platform": it.platform,
+                        "title": it.title,
+                        "status": it.status,
+                        "progress_percent": it.progress_percent,
+                        "progress_message": it.progress_message,
+                        "request_json": serialize_download_request(
+                            it.request,
+                            preserve_auth_reattach=it.needs_auth_reattach,
+                        ),
+                    }
+                    for it in self._items
+                ]
+            with contextlib.suppress(Exception):
+                self._store.save_rows(rows)
 
     def items(self) -> list[QueueItem]:
         with self._lock:
@@ -325,20 +346,54 @@ class QueueManager:
         return _cleanup_cookies_file(resolved_target)
 
     def _run_loop(self) -> None:
+        this_thread = threading.current_thread()
+        should_emit_idle = False
         try:
             while True:
                 with self._lock:
                     item = self._next_pending_locked()
                     if item is None:
                         # Atomically clear _worker under lock so start() can never race with exit
-                        self._worker = None
-                        self._active_cancel = None
+                        if self._worker is this_thread:
+                            self._worker = None
+                            self._active_cancel = None
+                            should_emit_idle = True
                         break
-                    cancel_ev = threading.Event()
-                    self._active_cancel = cancel_ev
-                    item.status = "running"
-                    item.progress_percent = 0.0
-                    item.progress_message = "Starting..."
+                    # Never silently run a restored auth-dependent item without its cookies/proxy
+                    if item.needs_auth_reattach:
+                        item.status = "failed"
+                        item.progress_percent = 0.0
+                        item.progress_message = (
+                            "Skipped: re-add with cookies.txt / proxy credentials before starting"
+                        )
+                        item.result = DownloadResult(
+                            success=False,
+                            url=item.url,
+                            mode=item.request.mode,
+                            platform=item.platform,
+                            title=item.title or None,
+                            error_category="auth_required",
+                            error_message=(
+                                "Item originally used cookies.txt or an authenticated proxy "
+                                "(not saved on disk for security). Re-add with credentials to run."
+                            ),
+                        )
+                        skipped_auth_item = item
+                    else:
+                        skipped_auth_item = None
+                        cancel_ev = threading.Event()
+                        self._active_cancel = cancel_ev
+                        item.status = "running"
+                        item.progress_percent = 0.0
+                        item.progress_message = "Starting..."
+
+                if skipped_auth_item is not None:
+                    if self._on_item_finished is not None and skipped_auth_item.result is not None:
+                        with contextlib.suppress(Exception):
+                            self._on_item_finished(skipped_auth_item, skipped_auth_item.result)
+                    self._notify_change()
+                    continue
+
                 self._notify_change()
 
                 def _handle_progress(ev: ProgressEvent, _it: QueueItem = item) -> None:
@@ -384,7 +439,8 @@ class QueueManager:
                     else:
                         item.status = "failed"
                         item.progress_message = res.error_message or "Failed"
-                    self._active_cancel = None
+                    if self._worker is this_thread:
+                        self._active_cancel = None
 
                 if item.request.auto_delete_cookies_file and item.request.cookies_file is not None:
                     self._maybe_cleanup_deferred_cookie_file(item.request.cookies_file)
@@ -395,11 +451,12 @@ class QueueManager:
                 self._notify_change()
         finally:
             with self._lock:
-                if self._worker is threading.current_thread():
+                if self._worker is this_thread:
                     self._worker = None
-                self._active_cancel = None
+                    self._active_cancel = None
+                    should_emit_idle = True
             self._notify_change()
-            if self._on_queue_idle is not None:
+            if should_emit_idle and self._on_queue_idle is not None:
                 with contextlib.suppress(Exception):
                     self._on_queue_idle()
 

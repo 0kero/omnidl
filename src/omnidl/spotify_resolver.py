@@ -32,7 +32,7 @@ _UNWANTED_MATCH_KEYWORDS = (
     "slowed",
     "reverb",
     "8d audio",
-    "8d ",
+    "8d",
     "cover",
     "tutorial",
     "piano version",
@@ -41,6 +41,10 @@ _UNWANTED_MATCH_KEYWORDS = (
     "hour version",
     "1 hour",
     "10 hours",
+)
+_UNWANTED_MATCH_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (kw, re.compile(rf"\b{re.escape(kw)}\b", re.IGNORECASE))
+    for kw in _UNWANTED_MATCH_KEYWORDS
 )
 
 
@@ -231,7 +235,7 @@ def _parse_spotify_embed_with_token(
             creator=creator,
             cover_url=cover_url,
             tracks=tracks,
-            total_track_count=total_count or len(tracks),
+            total_track_count=total_count,
         ),
         access_token,
     )
@@ -278,7 +282,7 @@ def _paginate_spotify_playlist(
     proxy: str | None = None,
     max_tracks: int = 2000,
 ) -> None:
-    """Attempt public Spotify API pagination beyond the 100-item embed page cap."""
+    """Attempt public Spotify API pagination beyond the 100-item embed page cap (playlists & albums)."""
     if (
         collection.total_track_count is not None
         and collection.total_track_count <= len(collection.tracks)
@@ -300,28 +304,44 @@ def _paginate_spotify_playlist(
         except Exception:
             token = None
 
+    kind_label = "album" if collection.kind == "album" else "playlist"
     if not token:
-        if len(collection.tracks) >= 100:
+        if len(collection.tracks) >= 100 or (
+            collection.total_track_count and collection.total_track_count > len(collection.tracks)
+        ):
             collection.truncated_limit_note = (
-                "Only the first 100 tracks were extracted — Spotify caps public playlist embeds at 100 tracks."
+                f"Only the first {len(collection.tracks)} tracks were extracted — "
+                f"Spotify caps public {kind_label} embeds at 100 tracks."
             )
         return
 
-    next_url: str | None = (
-        f"https://api.spotify.com/v1/playlists/{collection.spotify_id}/items"
-        f"?offset={len(collection.tracks)}&limit=100"
-    )
-    fallback_tracks_url = (
-        f"https://api.spotify.com/v1/playlists/{collection.spotify_id}/tracks"
-        f"?offset={len(collection.tracks)}&limit=100"
-    )
+    if collection.kind == "album":
+        next_url: str | None = (
+            f"https://api.spotify.com/v1/albums/{collection.spotify_id}/tracks"
+            f"?offset={len(collection.tracks)}&limit=50"
+        )
+        fallback_tracks_url: str | None = None
+    else:
+        next_url = (
+            f"https://api.spotify.com/v1/playlists/{collection.spotify_id}/items"
+            f"?offset={len(collection.tracks)}&limit=100"
+        )
+        fallback_tracks_url = (
+            f"https://api.spotify.com/v1/playlists/{collection.spotify_id}/tracks"
+            f"?offset={len(collection.tracks)}&limit=100"
+        )
     tried_fallback_endpoint = False
+    seen_ids: set[str] = {t.spotify_id for t in collection.tracks if t.spotify_id}
     try:
         while next_url and len(collection.tracks) < max_tracks:
             try:
                 page = _fetch_spotify_json_with_token(next_url, token, proxy=proxy)
             except Exception:
-                if not tried_fallback_endpoint and next_url != fallback_tracks_url:
+                if (
+                    fallback_tracks_url
+                    and not tried_fallback_endpoint
+                    and next_url != fallback_tracks_url
+                ):
                     tried_fallback_endpoint = True
                     next_url = fallback_tracks_url
                     continue
@@ -334,16 +354,24 @@ def _paginate_spotify_playlist(
                 break
             added_this_page = 0
             for entry in items:
-                track_obj = (
-                    (entry.get("track") or entry.get("item"))
-                    if isinstance(entry, dict)
-                    else None
-                )
+                if collection.kind == "album":
+                    track_obj = entry if isinstance(entry, dict) else None
+                else:
+                    track_obj = (
+                        (entry.get("track") or entry.get("item"))
+                        if isinstance(entry, dict)
+                        else None
+                    )
                 if not isinstance(track_obj, dict):
                     continue
                 t_title = str(track_obj.get("name") or "").strip()
                 if not t_title:
                     continue
+                tid = str(track_obj.get("id") or "").strip() or None
+                if tid and tid in seen_ids:
+                    continue
+                if tid:
+                    seen_ids.add(tid)
                 artists = [
                     str(a.get("name")).strip()
                     for a in (track_obj.get("artists") or [])
@@ -353,7 +381,7 @@ def _paginate_spotify_playlist(
                 album_name = (
                     str(album_obj.get("name")).strip()
                     if isinstance(album_obj, dict) and album_obj.get("name")
-                    else None
+                    else (collection.title if collection.kind == "album" else None)
                 )
                 track_cover = (
                     _pick_largest_image(album_obj.get("images"))
@@ -374,14 +402,14 @@ def _paginate_spotify_playlist(
                         duration_seconds=dur_sec,
                         cover_url=track_cover,
                         track_number=len(collection.tracks) + 1,
-                        spotify_id=str(track_obj.get("id") or "") or None,
+                        spotify_id=tid,
                     )
                 )
                 added_this_page += 1
             raw_next = page.get("next")
             cand_next = str(raw_next).strip() if isinstance(raw_next, str) and raw_next.strip() else None
             next_url = cand_next if (cand_next and _is_spotify_api_url(cand_next)) else None
-            if added_this_page == 0:
+            if added_this_page == 0 and not next_url:
                 break
         if (
             collection.total_track_count
@@ -395,9 +423,12 @@ def _paginate_spotify_playlist(
             collection.truncated_limit_note = (
                 f"Loaded {len(collection.tracks)} Spotify tracks (remaining tracks could not be fetched)."
             )
-        elif len(collection.tracks) == 100:
+        elif len(collection.tracks) >= 100 or (
+            collection.total_track_count and collection.total_track_count > len(collection.tracks)
+        ):
             collection.truncated_limit_note = (
-                "Only the first 100 tracks were extracted — Spotify caps public playlist embeds at 100 tracks."
+                f"Only the first {len(collection.tracks)} tracks were extracted — "
+                f"Spotify caps public {kind_label} embeds at 100 tracks."
             )
 
 
@@ -442,7 +473,13 @@ def fetch_spotify_metadata(
     _, embed_html = _http_get_text(embed_url, proxy=proxy)
     collection, access_token = _parse_spotify_embed_with_token(embed_html, kind, spotify_id)
     if collection is not None and collection.tracks:
-        if kind == "playlist" and len(collection.tracks) >= 100:
+        if kind in ("playlist", "album") and (
+            len(collection.tracks) >= 100
+            or (
+                collection.total_track_count is not None
+                and collection.total_track_count > len(collection.tracks)
+            )
+        ):
             _paginate_spotify_playlist(collection, access_token, proxy=proxy)
         return collection
 
@@ -515,20 +552,28 @@ def score_youtube_candidate(track: SpotifyTrack, candidate: dict[str, Any]) -> f
         else:
             score -= 15.0
 
-    # 5. Penalize covers/reactions/nightcore unless Spotify title itself asks for them
-    for bad in _UNWANTED_MATCH_KEYWORDS:
-        if bad in cand_title and bad not in track_title_lower:
+    # 5. Penalize covers/reactions/nightcore using whole-word boundaries (won't penalize "Discover" or "Recovery")
+    for _kw, pat in _UNWANTED_MATCH_PATTERNS:
+        if pat.search(cand_title) and not pat.search(track_title_lower):
             score -= 35.0
 
     return score
 
 
-def select_best_youtube_url(track: SpotifyTrack, entries: list[dict[str, Any]]) -> str | None:
-    """Pick the highest-scoring YouTube watch URL from ytsearch candidates."""
+def select_best_youtube_url(
+    track: SpotifyTrack,
+    entries: list[dict[str, Any]],
+    *,
+    min_score: float = 15.0,
+) -> str | None:
+    """Pick the highest-scoring YouTube watch URL from ytsearch candidates above min_score."""
     valid = [e for e in entries if isinstance(e, dict) and (e.get("webpage_url") or e.get("url") or e.get("id"))]
     if not valid:
         return None
-    best = max(valid, key=lambda e: score_youtube_candidate(track, e))
+    scored = [(score_youtube_candidate(track, e), e) for e in valid]
+    best_score, best = max(scored, key=lambda pair: pair[0])
+    if best_score < min_score:
+        return None
     url = best.get("webpage_url") or best.get("url")
     if isinstance(url, str) and url.startswith(("http://", "https://")):
         return url

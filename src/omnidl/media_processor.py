@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import subprocess
@@ -14,6 +15,31 @@ from .errors import DownloadCancelledError
 from .models import AudioFormat
 
 _LOGGER = logging.getLogger("omnidl.media_processor")
+_BITMAP_SUB_CODECS = frozenset({"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub", "dvb_teletext"})
+_NATIVE_AUDIO_EXTS = frozenset({".mp3", ".m4a", ".opus", ".flac", ".wav", ".ogg", ".aac"})
+
+
+def _parse_fps(stream: dict[str, object]) -> float:
+    for key in ("avg_frame_rate", "r_frame_rate"):
+        raw = str(stream.get(key) or "").strip()
+        if not raw or raw in ("0/0", "N/A"):
+            continue
+        if "/" in raw:
+            num_s, den_s = raw.split("/", 1)
+            try:
+                num, den = float(num_s), float(den_s)
+                if den > 0 and num > 0:
+                    return num / den
+            except ValueError:
+                continue
+        else:
+            try:
+                val = float(raw)
+                if val > 0:
+                    return val
+            except ValueError:
+                continue
+    return 0.0
 
 
 def run_cancellable_ffmpeg(
@@ -50,29 +76,36 @@ def convert_to_audio(
     cancel_event: threading.Event | None = None,
 ) -> Path:
     """Convert a downloaded direct media file to the requested audio format."""
-    target_ext = "mp3" if audio_format == AudioFormat.BEST else audio_format.value
+    if audio_format == AudioFormat.BEST and source.suffix.lower() in _NATIVE_AUDIO_EXTS:
+        return source
+    target_ext = "m4a" if audio_format == AudioFormat.BEST else audio_format.value
     dest = source.with_suffix(f".{target_ext}")
     if dest == source:
         return source
 
+    src_resolved = str(source.resolve())
     tmp_dest = dest.with_name(f"{dest.stem}.omnidl_audio.{target_ext}")
-    cmd = [str(ffmpeg_path), "-y", "-i", str(source), "-vn"]
-    if target_ext in ("mp3", "m4a", "opus"):
+    cmd = [str(ffmpeg_path), "-y", "-i", src_resolved, "-vn"]
+    if target_ext == "mp3" and bitrate == "0":
+        cmd.extend(["-q:a", "0"])
+    elif target_ext in ("mp3", "m4a", "opus"):
         cmd.extend(["-b:a", f"{bitrate}k" if bitrate.isdigit() and bitrate != "0" else "192k"])
-    cmd.append(str(tmp_dest))
+    cmd.append(str(tmp_dest.resolve()))
 
     try:
         rc = run_cancellable_ffmpeg(cmd, cancel_event=cancel_event)
         if rc == 0 and tmp_dest.is_file() and tmp_dest.stat().st_size > 0:
             _atomic_replace(tmp_dest, dest)
-            source.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                source.unlink(missing_ok=True)
             return dest
     except DownloadCancelledError:
         raise
     except Exception:
         pass
     finally:
-        tmp_dest.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            tmp_dest.unlink(missing_ok=True)
     return source
 
 
@@ -104,7 +137,7 @@ def normalize_clipped_container(
         str(ffmpeg_path),
         "-y",
         "-i",
-        str(file_path),
+        str(file_path.resolve()),
         "-map",
         "0:v?",
         "-map",
@@ -121,7 +154,7 @@ def normalize_clipped_container(
     ]
     if ext in (".mp4", ".m4a", ".mov"):
         cmd.extend(["-movflags", "+faststart"])
-    cmd.append(str(tmp_out))
+    cmd.append(str(tmp_out.resolve()))
 
     try:
         rc = run_cancellable_ffmpeg(cmd, cancel_event=cancel_event)
@@ -133,7 +166,8 @@ def normalize_clipped_container(
     except Exception:
         pass
     finally:
-        tmp_out.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            tmp_out.unlink(missing_ok=True)
     return False
 
 
@@ -153,9 +187,9 @@ def merge_video_and_audio(
         str(ffmpeg_path),
         "-y",
         "-i",
-        str(video_path),
+        str(video_path.resolve()),
         "-i",
-        str(audio_path),
+        str(audio_path.resolve()),
         "-map",
         "0:v:0",
         "-map",
@@ -172,22 +206,25 @@ def merge_video_and_audio(
         "+faststart",
         "-brand",
         "mp42",
-        str(tmp_out),
+        str(tmp_out.resolve()),
     ]
     try:
         rc = run_cancellable_ffmpeg(cmd, cancel_event=cancel_event)
         if rc == 0 and tmp_out.is_file() and tmp_out.stat().st_size > 0:
             _atomic_replace(tmp_out, dest)
             if dest != video_path and video_path.exists():
-                video_path.unlink(missing_ok=True)
-            audio_path.unlink(missing_ok=True)
+                with contextlib.suppress(OSError):
+                    video_path.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                audio_path.unlink(missing_ok=True)
             return dest
     except DownloadCancelledError:
         raise
     except Exception:
         pass
     finally:
-        tmp_out.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            tmp_out.unlink(missing_ok=True)
     return video_path
 
 
@@ -211,6 +248,7 @@ def ensure_whatsapp_compatible_mp4(
     if ext not in (".mp4", ".webm", ".mkv", ".mov", ".m4v"):
         return file_path
 
+    resolved_input = str(file_path.resolve())
     try:
         probe = subprocess.run(
             [
@@ -221,12 +259,13 @@ def ensure_whatsapp_compatible_mp4(
                 "-show_format",
                 "-of",
                 "json",
-                str(file_path),
+                resolved_input,
             ],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             encoding="utf-8",
             errors="replace",
+            timeout=30,
             check=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
@@ -310,20 +349,33 @@ def ensure_whatsapp_compatible_mp4(
     dest_mp4 = file_path.with_suffix(".mp4")
     tmp_out = dest_mp4.with_name(f"{dest_mp4.stem}.omnidl_compat.mp4")
 
+    # Map exact stream indices from ffprobe so an attached_pic at index 0 can NEVER replace the video
+    v_map = f"0:{v0['index']}" if isinstance(v0.get("index"), int) else "0:v:0"
     cmd = [
         str(ffmpeg_path),
         "-y",
         "-i",
-        str(file_path),
+        resolved_input,
         "-map",
-        "0:v:0",
-        "-map",
-        "0:a:0?",
-        "-map",
-        "0:s?",
-        "-dn",
+        v_map,
     ]
+    if audio_streams:
+        a0 = audio_streams[0]
+        a_map = f"0:{a0['index']}" if isinstance(a0.get("index"), int) else "0:a:0?"
+        cmd.extend(["-map", a_map])
 
+    text_sub_streams = [
+        s
+        for s in streams
+        if s.get("codec_type") == "subtitle"
+        and str(s.get("codec_name") or "").lower() not in _BITMAP_SUB_CODECS
+    ]
+    for s in text_sub_streams:
+        if isinstance(s.get("index"), int):
+            cmd.extend(["-map", f"0:{s['index']}"])
+    cmd.append("-dn")
+
+    v_fps = _parse_fps(v0)
     if video_ok:
         cmd.extend(["-c:v", "copy", "-tag:v", "avc1"])
     else:
@@ -345,7 +397,7 @@ def ensure_whatsapp_compatible_mp4(
             ]
         )
         if is_hd_or_less:
-            cmd.extend(["-level:v", "4.1"])
+            cmd.extend(["-level:v", "4.2" if v_fps > 31.0 else "4.1"])
         cmd.extend(
             [
                 "-crf",
@@ -361,22 +413,23 @@ def ensure_whatsapp_compatible_mp4(
         else:
             cmd.extend(["-c:a", "aac", "-b:a", "192k", "-ac", "2"])
 
-    has_subs = any(s.get("codec_type") == "subtitle" for s in streams)
-    if has_subs:
+    if text_sub_streams:
         cmd.extend(["-c:s", "mov_text"])
-    cmd.extend(["-movflags", "+faststart", "-brand", "mp42", str(tmp_out)])
+    cmd.extend(["-movflags", "+faststart", "-brand", "mp42", str(tmp_out.resolve())])
 
     try:
         rc = run_cancellable_ffmpeg(cmd, cancel_event=cancel_event)
         if rc == 0 and tmp_out.is_file() and tmp_out.stat().st_size > 0:
             _atomic_replace(tmp_out, dest_mp4)
             if dest_mp4 != file_path and file_path.exists():
-                file_path.unlink(missing_ok=True)
+                with contextlib.suppress(OSError):
+                    file_path.unlink(missing_ok=True)
             return dest_mp4
     except DownloadCancelledError:
         raise
     except Exception as exc:
         _LOGGER.warning("WhatsApp MP4 optimization failed for %s: %s", file_path.name, exc)
     finally:
-        tmp_out.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            tmp_out.unlink(missing_ok=True)
     return file_path

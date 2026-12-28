@@ -23,7 +23,7 @@ from omnidl.url_utils import (
 
 
 def test_normalize_url_valid_and_schemeless() -> None:
-    assert normalize_url("  https://youtu.be/dQw4w9WgXcQ  ") == "https://youtu.be/dQw4w9WgXcQ"
+    assert normalize_url("  https://youtu.be/SampleVid01  ") == "https://youtu.be/SampleVid01"
     assert normalize_url('"youtube.com/watch?v=abc"') == "https://youtube.com/watch?v=abc"
     assert normalize_url("www.tiktok.com/@user/video/123") == "https://www.tiktok.com/@user/video/123"
 
@@ -102,12 +102,12 @@ def test_load_urls_from_file(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("url", "expected_mode"),
     [
-        ("https://www.youtube.com/watch?v=dQw4w9WgXcQ", DownloadMode.VIDEO),
+        ("https://www.youtube.com/watch?v=SampleVid01", DownloadMode.VIDEO),
         ("https://www.tiktok.com/@user/video/123", DownloadMode.VIDEO),
         ("https://www.dailymotion.com/video/x123456", DownloadMode.VIDEO),
         ("https://www.instagram.com/reel/xyz/", DownloadMode.VIDEO),
         ("https://music.youtube.com/watch?v=abc", DownloadMode.AUDIO),
-        ("https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT", DownloadMode.AUDIO),
+        ("https://open.spotify.com/track/SampleTrack0000000001", DownloadMode.AUDIO),
         ("https://soundcloud.com/artist/track", DownloadMode.AUDIO),
         ("https://artist.bandcamp.com/track/demo", DownloadMode.AUDIO),
         ("https://play.anghami.com/song/12345", DownloadMode.AUDIO),

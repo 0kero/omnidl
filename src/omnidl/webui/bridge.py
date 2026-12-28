@@ -16,8 +16,7 @@ from urllib.parse import urlparse
 from .. import __version__
 from ..logging_setup import get_log_file_path
 from ..models import DownloadResult, MediaInfo, ProgressEvent
-from ..queue_manager import QueueItem, QueueManager
-from ..queue_store import QueueStore
+from ..queue_manager import QueueItem
 from ..service import (
     OmniDLService,
     download_result_to_dict,
@@ -63,12 +62,13 @@ class WebUIBridge:
         self._downloading = False
         self._cancel_event: threading.Event | None = None
         self._updating = False
+        self._installing_update = False
         self._last_queue_progress_ts: float = 0.0
+        self._approved_cookies_files: set[str] = set()
 
-        # Re-bind QueueManager with live WebUI event callbacks sharing the same SQLite store
-        self._queue = QueueManager(
-            self._service.engine,
-            store=QueueStore(db_path=self._service._queue_store.db_path),
+        # Share the single authoritative QueueManager owned by OmniDLService
+        self._queue = self._service.queue
+        self._queue.set_callbacks(
             on_change=self._on_queue_change,
             on_progress=self._on_queue_progress,
             on_item_finished=self._on_queue_item_finished,
@@ -171,7 +171,7 @@ class WebUIBridge:
             return {"ok": False, "error": str(exc)}
 
         detected_platform = detect_platform(normalized)
-        browser_key = str(cookies_from_browser or "").strip().lower()
+        browser_key = str(cookies_from_browser or "").strip()
         file_key = str(cookies_file or "").strip()
         cookie_warning: str | None = None
 
@@ -247,7 +247,7 @@ class WebUIBridge:
                     )
                     _store_probe(
                         fallback_info,
-                        (normalized, bool(allow_playlist), "img" if prefer_image else "vid", ""),
+                        (normalized, bool(allow_playlist), f"|{'img' if prefer_image else 'vid'}", ""),
                     )
                     warn_msg = (
                         f"Cookies could not be read ({exc}); inspected publicly without cookies."
@@ -315,8 +315,26 @@ class WebUIBridge:
     # ------------------------------------------------------------------
     # Single Download
     # ------------------------------------------------------------------
+    def _sanitize_bridge_cookies_delete(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Allow auto_delete_cookies_file ONLY for paths explicitly picked via browse_cookies_file()."""
+        if not payload.get("auto_delete_cookies_file") or not payload.get("cookies_file"):
+            return payload
+        try:
+            norm = str(Path(str(payload["cookies_file"])).expanduser().resolve()).lower()
+        except OSError:
+            return {**payload, "auto_delete_cookies_file": False}
+        if norm not in self._approved_cookies_files:
+            return {**payload, "auto_delete_cookies_file": False}
+        return payload
+
     def start_download(self, payload: dict[str, Any]) -> dict[str, Any]:
+        updated_settings: dict[str, Any] | None = None
         with self._lock:
+            if self._installing_update:
+                return {
+                    "ok": False,
+                    "error": "An engine update is currently installing. Please wait a moment.",
+                }
             if self._downloading:
                 return {"ok": False, "error": "A download is already running."}
             if self._queue.is_running:
@@ -325,13 +343,15 @@ class WebUIBridge:
                     "error": "Queue is currently running. Click '+ Add to Queue' or stop the queue first.",
                 }
             try:
-                if payload.get("playlist_items"):
-                    parse_playlist_items(str(payload["playlist_items"]))
-                req = self._service.build_request(payload)
+                safe_payload = self._sanitize_bridge_cookies_delete(payload)
+                if safe_payload.get("playlist_items"):
+                    parse_playlist_items(str(safe_payload["playlist_items"]))
+                req = self._service.build_request(safe_payload)
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 
-            # Persist non-sensitive UI defaults (never cookies_file; never clobber default_quality on Auto-Best Reels)
+            # Persist non-sensitive UI defaults (never cookies_file; never clobber default_quality on Auto-Best Reels,
+            # and never wipe saved cookies_from_browser when doing a one-off cookies.txt download)
             with contextlib.suppress(Exception):
                 patch: dict[str, Any] = {
                     "output_dir": str(req.output_dir),
@@ -340,13 +360,14 @@ class WebUIBridge:
                     "default_audio_bitrate": req.audio_bitrate,
                     "default_image_format": req.image_format.value,
                     "compat_mp4": req.compat_mp4,
-                    "cookies_from_browser": req.cookies_from_browser,
                 }
+                if not req.cookies_file:
+                    patch["cookies_from_browser"] = req.cookies_from_browser
                 if not payload.get("preserve_default_quality"):
                     patch["default_quality"] = req.quality.value
                 if req.mode.value in ("video", "audio"):
                     patch["default_mode"] = req.mode.value
-                self._service.update_settings(patch)
+                updated_settings = self._service.update_settings(patch)
 
             self._downloading = True
             self._cancel_event = threading.Event()
@@ -421,11 +442,12 @@ class WebUIBridge:
                     "history": self._service.history_list(limit=80),
                     "history_count": self._service.history.count(),
                     "app": self._service.get_app_info(),
+                    "settings": self._service.get_settings(),
                 },
             )
 
         threading.Thread(target=_worker, daemon=True).start()
-        return {"ok": True, "started": True}
+        return {"ok": True, "started": True, "settings": updated_settings}
 
     def cancel_download(self) -> dict[str, Any]:
         with self._lock:
@@ -449,8 +471,13 @@ class WebUIBridge:
                 dialog_type,
                 directory=initial_dir or self._service.get_settings().get("output_dir") or "",
             )
-            if res and len(res) > 0:
-                chosen = str(res[0])
+            chosen_raw = (
+                res[0]
+                if isinstance(res, (list, tuple)) and res
+                else (res if isinstance(res, str) and res else None)
+            )
+            if chosen_raw:
+                chosen = str(chosen_raw)
                 self._service.update_settings({"output_dir": chosen})
                 return {"ok": True, "path": chosen}
             return {"ok": False, "path": None}
@@ -469,9 +496,17 @@ class WebUIBridge:
                 allow_multiple=False,
                 file_types=("Cookies text file (*.txt)", "All files (*.*)"),
             )
-            if res and len(res) > 0:
-                chosen = Path(str(res[0]))
+            chosen_raw = (
+                res[0]
+                if isinstance(res, (list, tuple)) and res
+                else (res if isinstance(res, str) and res else None)
+            )
+            if chosen_raw:
+                chosen = Path(str(chosen_raw))
                 warning = validate_netscape_cookies_file(chosen)
+                if warning is None:
+                    with contextlib.suppress(OSError):
+                        self._approved_cookies_files.add(str(chosen.expanduser().resolve()).lower())
                 return {
                     "ok": warning is None,
                     "path": str(chosen) if warning is None else None,
@@ -513,6 +548,9 @@ class WebUIBridge:
             resolved = Path(cleaned).expanduser().resolve()
         except OSError as exc:
             return None, False, f"Invalid path: {exc}"
+
+        if is_folder and resolved.is_file():
+            return None, False, "Expected a folder path, not a file."
 
         if not is_folder and resolved.suffix.lower() in _BLOCKED_OPEN_EXTENSIONS:
             return None, False, "Refusing to open executable file types."
@@ -618,9 +656,10 @@ class WebUIBridge:
 
     def queue_add(self, payload: dict[str, Any], title: str = "") -> dict[str, Any]:
         try:
-            if payload.get("playlist_items"):
-                parse_playlist_items(str(payload["playlist_items"]))
-            req = self._service.build_request(payload)
+            safe_payload = self._sanitize_bridge_cookies_delete(payload)
+            if safe_payload.get("playlist_items"):
+                parse_playlist_items(str(safe_payload["playlist_items"]))
+            req = self._service.build_request(safe_payload)
             with self._lock:
                 cached = self._latest_probe.get((req.url, bool(req.allow_playlist)))
             effective_title = title or (cached.title if cached else "")
@@ -634,7 +673,8 @@ class WebUIBridge:
         if not lines:
             return {"ok": False, "error": "Paste at least one URL."}
         try:
-            base_payload = {**template_payload, "url": "https://example.com"}
+            safe_template = self._sanitize_bridge_cookies_delete(template_payload)
+            base_payload = {**safe_template, "url": "https://example.com"}
             template_req = self._service.build_request(base_payload)
             added, rejected = self._queue.add_many(lines, template_req)
             return {
@@ -648,6 +688,11 @@ class WebUIBridge:
 
     def queue_start(self) -> dict[str, Any]:
         with self._lock:
+            if self._installing_update:
+                return {
+                    "ok": False,
+                    "error": "An engine update is currently installing. Please wait a moment.",
+                }
             if self._downloading:
                 return {
                     "ok": False,
@@ -717,6 +762,12 @@ class WebUIBridge:
         return {"ok": True, "settings": self._service.get_settings()}
 
     def update_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
+        # Security: WebUI JS must never point ffmpeg_location at arbitrary executables
+        if "ffmpeg_location" in patch:
+            return {
+                "ok": False,
+                "error": "ffmpeg_location cannot be modified from the WebUI for security.",
+            }
         try:
             updated = self._service.update_settings(patch)
             if "theme" in patch or "palette" in patch:
@@ -743,8 +794,9 @@ class WebUIBridge:
         return {"ok": True, "diagnostics": diag, "app": self._service.get_app_info()}
 
     def check_updates(self, install_engine: bool = True) -> dict[str, Any]:
+        do_install = bool(install_engine)
         with self._lock:
-            if install_engine and self.has_active_work():
+            if do_install and self.has_active_work():
                 return {
                     "ok": False,
                     "error": "Cannot install engine updates while a download or queue is active. Wait until downloads finish.",
@@ -752,8 +804,9 @@ class WebUIBridge:
             if self._updating:
                 return {"ok": False, "error": "Update check already in progress."}
             self._updating = True
+            self._installing_update = do_install
         try:
-            res = self._service.check_updates(install_engine=bool(install_engine))
+            res = self._service.check_updates(install_engine=do_install)
             now_ts = time.time()
             with contextlib.suppress(Exception):
                 self._service.update_settings(
@@ -765,6 +818,7 @@ class WebUIBridge:
         finally:
             with self._lock:
                 self._updating = False
+                self._installing_update = False
 
     def maybe_run_weekly_update(self) -> None:
         settings = self._service.get_settings()

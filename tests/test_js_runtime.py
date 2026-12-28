@@ -114,7 +114,11 @@ def test_download_windows_deno_binary_extract_cache_and_cleanup(
         def __exit__(self, *a: object) -> None:
             pass
 
-    zip_good = _make_zip_bytes("deno.exe", b"MZ" + b"0" * 128)
+    import hashlib
+
+    raw_good = b"MZ" + b"0" * 128
+    good_sha = hashlib.sha256(raw_good).hexdigest()
+    zip_good = _make_zip_bytes("deno.exe", raw_good)
     zip_bad = _make_zip_bytes("readme.txt", b"no binary here")
 
     class _FakeOpener:
@@ -123,30 +127,32 @@ def test_download_windows_deno_binary_extract_cache_and_cleanup(
         def open(self, req: Any, timeout: float = 90.0) -> _FakeResp:
             return _FakeResp(self.payload)
 
-    monkeypatch.setattr(js_runtime, "build_ssl_opener", lambda proxy=None: _FakeOpener())
+    monkeypatch.setattr(js_runtime, "build_ssl_opener", lambda *a, **kw: _FakeOpener())
 
     # 1. Valid archive extracts deno.exe and cleans up .zip and .part
     cache_dir = tmp_path / "deno_cache"
-    out_exe = js_runtime.download_windows_deno_binary(cache_dir)
+    out_exe = js_runtime.download_windows_deno_binary(cache_dir, expected_sha256=good_sha)
     assert out_exe == cache_dir / "deno.exe"
     assert out_exe.read_bytes().startswith(b"MZ")
     assert not (cache_dir / "deno-win64.zip").exists()
     assert not (cache_dir / "deno.exe.part").exists()
 
-    # 2. Cached >1MB deno.exe returns immediately without HTTP
-    out_exe.write_bytes(b"X" * 1_000_050)
+    # 2. Cached >1MB deno.exe returns immediately without HTTP when hash matches
+    cached_payload = b"X" * 1_000_050
+    cached_sha = hashlib.sha256(cached_payload).hexdigest()
+    out_exe.write_bytes(cached_payload)
     monkeypatch.setattr(
         js_runtime,
         "build_ssl_opener",
-        lambda proxy=None: (_ for _ in ()).throw(AssertionError("should use cache")),
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("should use cache")),
     )
-    assert js_runtime.download_windows_deno_binary(cache_dir) == out_exe
+    assert js_runtime.download_windows_deno_binary(cache_dir, expected_sha256=cached_sha) == out_exe
 
     # 3. Missing deno.exe in archive raises RuntimeError and cleans up temp files
     bad_dir = tmp_path / "deno_bad"
     _FakeOpener.payload = zip_bad
-    monkeypatch.setattr(js_runtime, "build_ssl_opener", lambda proxy=None: _FakeOpener())
+    monkeypatch.setattr(js_runtime, "build_ssl_opener", lambda *a, **kw: _FakeOpener())
     with pytest.raises(RuntimeError, match="did not contain deno.exe"):
-        js_runtime.download_windows_deno_binary(bad_dir)
+        js_runtime.download_windows_deno_binary(bad_dir, expected_sha256=None)
     assert not (bad_dir / "deno-win64.zip").exists()
     assert not (bad_dir / "deno.exe.part").exists()

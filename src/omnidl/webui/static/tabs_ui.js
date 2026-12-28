@@ -109,8 +109,8 @@
         return `
           <div class="item-card" data-qid="${escapeHtml(it.item_id)}">
             <div class="item-main">
-              <div class="item-title" dir="auto">${idx + 1}. ${escapeHtml(it.title)}</div>
-              <div class="item-meta" data-qmsg="${escapeHtml(it.item_id)}">
+              <div class="item-title" dir="auto">${idx + 1}. <bdi>${escapeHtml(it.title)}</bdi></div>
+              <div class="item-meta" data-qmsg="${escapeHtml(it.item_id)}" data-qprefix="${escapeHtml(it.platform)} • ${escapeHtml(formatQueueModeBadge(it))}">
                 ${escapeHtml(it.platform)} &bull; ${escapeHtml(formatQueueModeBadge(it))} &bull; ${escapeHtml(it.progress_message)}${pct}
               </div>
             </div>
@@ -168,7 +168,7 @@
         return `
           <div class="item-card">
             <div class="item-main">
-              <div class="item-title" dir="auto">${escapeHtml(e.title)}</div>
+              <div class="item-title" dir="auto"><bdi>${escapeHtml(e.title)}</bdi></div>
               <div class="item-meta">
                 ${escapeHtml(e.created_at)} &bull; ${escapeHtml(e.platform)} &bull; ${escapeHtml(e.format_summary)} &bull; ${sizeStr}${escapeHtml(errPart)}
               </div>
@@ -186,12 +186,16 @@
       .join("");
 
     container.querySelectorAll("[data-hopen]").forEach((btn) => {
-      btn.addEventListener("click", () => api().open_path(btn.dataset.hopen, false));
+      btn.addEventListener("click", async () => {
+        const res = await api().open_path(btn.dataset.hopen, false);
+        if (!res || !res.ok) showToast((res && res.error) || "Could not open file", "err");
+      });
     });
     container.querySelectorAll("[data-hfolder]").forEach((btn) => {
-      btn.addEventListener("click", () => {
+      btn.addEventListener("click", async () => {
         const p = btn.dataset.hfolder;
-        api().open_path(parentDir(p) || p, true);
+        const res = await api().open_path(parentDir(p) || p, true);
+        if (!res || !res.ok) showToast((res && res.error) || "Could not open folder", "err");
       });
     });
     container.querySelectorAll("[data-hreuse]").forEach((btn) => {
@@ -215,8 +219,10 @@
 
   async function loadHistory() {
     if (!api()) return;
+    const seq = ++state.historySeq;
     const search = $("historySearchInput").value.trim();
     const res = await api().history_list(80, search || null, state.histStatus || null);
+    if (seq !== state.historySeq) return;
     if (res && res.ok) renderHistory(res.items, res.total_count);
   }
 
@@ -310,14 +316,15 @@
       .join("");
   }
 
-  async function runUpdateCheck(manual = true) {
+  async function runUpdateCheck(manual = true, installEngine = false) {
     if (!api()) return;
     $("sidebarUpdateBtn").disabled = true;
-    $("sidebarUpdateLabel").textContent = "Checking...";
+    $("sidebarUpdateLabel").textContent = installEngine ? "Updating..." : "Checking...";
     $("sysCheckUpdatesBtn").disabled = true;
+    if ($("updateInstallBtn")) $("updateInstallBtn").disabled = true;
     let res = null;
     try {
-      res = await api().check_updates(true);
+      res = await api().check_updates(Boolean(installEngine));
     } catch (err) {
       if (manual) showToast((err && err.message) || "Update check failed", "err");
       return;
@@ -325,6 +332,7 @@
       $("sidebarUpdateBtn").disabled = false;
       $("sidebarUpdateLabel").textContent = "Check Updates";
       $("sysCheckUpdatesBtn").disabled = false;
+      if ($("updateInstallBtn")) $("updateInstallBtn").disabled = false;
     }
 
     if (!res || !res.ok) {
@@ -334,17 +342,47 @@
     hydrateAppInfo(res.app_info);
     const eng = res.engine || {};
     const app = res.app || {};
+    const installBtn = $("updateInstallBtn");
+    const linkBtn = $("updateBannerLinkBtn");
 
     if (eng.message) appendLog(`[Update] ${eng.message}`);
+
+    const bannerLines = [];
+    if (!installEngine && eng.update_available) {
+      const latest = eng.latest_version ? `v${eng.latest_version}` : "latest";
+      bannerLines.push(`Engine update available (yt-dlp ${latest}).`);
+      if (installBtn) {
+        installBtn.classList.remove("hidden");
+        installBtn.onclick = () => runUpdateCheck(true, true);
+      }
+    } else if (installBtn) {
+      installBtn.classList.add("hidden");
+    }
+
     if (app.update_available && app.release_url) {
-      const msg = `New OmniDL v${app.latest_version} is available on GitHub!`;
+      bannerLines.push(`New OmniDL v${app.latest_version} is available on GitHub!`);
+      if (linkBtn) {
+        linkBtn.classList.remove("hidden");
+        linkBtn.onclick = () => api().open_external_url(app.release_url);
+      }
+    } else if (linkBtn) {
+      linkBtn.classList.add("hidden");
+    }
+
+    if (bannerLines.length > 0) {
+      const msg = bannerLines.join(" ");
       $("updateBanner").classList.remove("hidden");
       $("updateBannerText").textContent = msg;
-      $("updateBannerLinkBtn").classList.remove("hidden");
-      $("updateBannerLinkBtn").onclick = () => api().open_external_url(app.release_url);
       showToast(msg, "warn");
-    } else if (manual) {
-      showToast(eng.message || "Everything is up to date!", eng.success ? "ok" : "err");
+    } else {
+      $("updateBanner").classList.add("hidden");
+      if (manual) {
+        const okMsg = installEngine
+          ? (eng.message || "Engines are up to date!")
+          : (eng.error ? `Engine check failed: ${eng.error}` : "Everything is up to date!");
+        const okKind = installEngine ? (eng.success === false ? "err" : "ok") : (eng.error ? "err" : "ok");
+        showToast(okMsg, okKind);
+      }
     }
   }
 
@@ -352,7 +390,10 @@
     // Queue Buttons
     $("bulkAddBtn").addEventListener("click", async () => {
       const raw = $("bulkQueueInput").value;
-      const res = await api().queue_add_bulk(raw, App.buildPayloadFromUI());
+      const templatePayload = App.buildQueueTemplatePayload
+        ? App.buildQueueTemplatePayload()
+        : App.buildPayloadFromUI();
+      const res = await api().queue_add_bulk(raw, templatePayload);
       if (res && res.ok) {
         $("bulkQueueInput").value = "";
         renderQueue(res);
@@ -473,6 +514,7 @@
         default_audio_bitrate: $("setAudioBitrate").value,
         default_image_format: ($("setImageFmt") && $("setImageFmt").value) || "original",
         embed_metadata: $("setEmbedMeta").checked,
+        embed_thumbnail: $("setEmbedMeta").checked,
         default_subtitles: $("setDefaultSubs").checked,
         sponsorblock: ($("setSponsorBlock") && $("setSponsorBlock").value) || null,
         default_subtitle_langs: [...state.preferredSubLangs],
@@ -501,10 +543,13 @@
     });
 
     // System & Update Buttons
-    $("sidebarUpdateBtn").addEventListener("click", () => runUpdateCheck(true));
-    $("sysCheckUpdatesBtn").addEventListener("click", () => runUpdateCheck(true));
+    $("sidebarUpdateBtn").addEventListener("click", () => runUpdateCheck(true, false));
+    $("sysCheckUpdatesBtn").addEventListener("click", () => runUpdateCheck(true, true));
     $("sysRefreshDiagBtn").addEventListener("click", loadDiagnostics);
-    $("sysOpenLogBtn").addEventListener("click", () => api().open_log_file());
+    $("sysOpenLogBtn").addEventListener("click", async () => {
+      const res = await api().open_log_file();
+      if (!res || !res.ok) showToast((res && res.error) || "Could not open log file", "err");
+    });
   }
 
   Object.assign(App, {

@@ -7,6 +7,7 @@ import ctypes
 import os
 import subprocess
 import sys
+from ctypes import wintypes
 from pathlib import Path
 
 BLOCKED_OPEN_EXTENSIONS: frozenset[str] = frozenset(
@@ -44,12 +45,17 @@ LIGHT_CAPTION_COLORS: dict[str, str] = {
 }
 
 
+_MAX_COOKIE_PREVIEW_BYTES = 64 * 1024  # Read only first 64 KiB to prevent UI freeze on huge files
+
+
 def validate_netscape_cookies_file(path: Path) -> str | None:
     """Return an error message if path is not a valid Netscape cookies.txt file, else None."""
     if not path.is_file():
         return "Selected cookies file does not exist."
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        with path.open("rb") as fh:
+            raw = fh.read(_MAX_COOKIE_PREVIEW_BYTES)
+        text = raw.decode("utf-8", errors="replace")
     except OSError as exc:
         return f"Cannot read cookies file: {exc}"
     if not text.strip():
@@ -102,6 +108,62 @@ def _hex_to_colorref(hex_color: str) -> int:
     return (b << 16) | (g << 8) | r
 
 
+def _configure_win32_apis() -> None:
+    """Explicitly configure argtypes/restype on Win32 calls to prevent 64-bit HANDLE/HWND truncation."""
+    if sys.platform != "win32":
+        return
+    with contextlib.suppress(Exception):
+        u32 = ctypes.windll.user32
+        u32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+        u32.FindWindowW.restype = wintypes.HWND
+        u32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        u32.ShowWindow.restype = wintypes.BOOL
+        u32.SetForegroundWindow.argtypes = [wintypes.HWND]
+        u32.SetForegroundWindow.restype = wintypes.BOOL
+        u32.LoadImageW.argtypes = [
+            wintypes.HINSTANCE,
+            wintypes.LPCWSTR,
+            wintypes.UINT,
+            ctypes.c_int,
+            ctypes.c_int,
+            wintypes.UINT,
+        ]
+        u32.LoadImageW.restype = wintypes.HANDLE
+        u32.SendMessageW.argtypes = [
+            wintypes.HWND,
+            wintypes.UINT,
+            wintypes.WPARAM,
+            wintypes.LPARAM,
+        ]
+        u32.SendMessageW.restype = ctypes.c_ssize_t
+    with contextlib.suppress(Exception):
+        dwm = ctypes.windll.dwmapi
+        dwm.DwmSetWindowAttribute.argtypes = [
+            wintypes.HWND,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+        ]
+        dwm.DwmSetWindowAttribute.restype = ctypes.c_long
+
+
+def focus_existing_window(window_title: str) -> bool:
+    """Restore and focus an already-running OmniDL window (used by Single-Instance guard)."""
+    if sys.platform != "win32":
+        return False
+    try:
+        _configure_win32_apis()
+        hwnd = ctypes.windll.user32.FindWindowW(None, window_title)
+        if not hwnd:
+            return False
+        sw_restore = 9
+        ctypes.windll.user32.ShowWindow(hwnd, sw_restore)
+        ctypes.windll.user32.SetForegroundWindow(hwnd)
+        return True
+    except Exception:
+        return False
+
+
 def apply_windows_titlebar_theme(
     window_title: str,
     *,
@@ -112,6 +174,7 @@ def apply_windows_titlebar_theme(
     if sys.platform != "win32":
         return False
     try:
+        _configure_win32_apis()
         hwnd = ctypes.windll.user32.FindWindowW(None, window_title)
         if not hwnd:
             return False
@@ -145,6 +208,7 @@ def apply_windows_window_icon(window_title: str, ico_path: Path) -> bool:
     if sys.platform != "win32" or not ico_path.is_file():
         return False
     try:
+        _configure_win32_apis()
         hwnd = ctypes.windll.user32.FindWindowW(None, window_title)
         if not hwnd:
             return False

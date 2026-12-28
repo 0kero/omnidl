@@ -48,12 +48,14 @@ from .models import (
     PlaylistEntry,
     ProgressEvent,
 )
+from .staging import cleanup_staging_dir, commit_staged_file, create_staging_dir
 from .updater import activate_engine_overlay
 from .url_utils import (
     IMAGE_EXTENSIONS,
     detect_platform,
     is_direct_image_url,
     normalize_url,
+    parse_browser_cookie_spec,
     parse_playlist_items,
     sanitize_filename,
 )
@@ -207,11 +209,15 @@ def _configure_gallery_dl(
     cfg.set(("extractor",), "timeout", 25.0)
     cfg.set(("extractor", "instagram"), "include", "posts,reels,stories,highlights")
 
+    # Always clear gallery-dl's process-wide browser cookie cache so cookies never leak to unauthenticated runs
+    cache = getattr(getattr(gdl.extractor, "common", None), "CACHE_COOKIES", None)
+    if isinstance(cache, dict):
+        cache.clear()
+
     if cookies_from_browser:
-        cache = getattr(getattr(gdl.extractor, "common", None), "CACHE_COOKIES", None)
-        if isinstance(cache, dict):
-            cache.clear()
-        cfg.set(("extractor",), "cookies", [cookies_from_browser.strip().lower()])
+        spec = parse_browser_cookie_spec(cookies_from_browser)
+        if spec:
+            cfg.set(("extractor",), "cookies", list(spec))
     elif cookies_file:
         cfg.set(("extractor",), "cookies", str(Path(cookies_file).expanduser()))
 
@@ -419,8 +425,10 @@ def _finalize_downloaded_files(
     emit: Callable[[ProgressEvent], None],
     cancel_event: threading.Event | None,
     finished_msg: str,
+    dest_dir: Path | None = None,
+    staging_root: Path | None = None,
 ) -> DownloadResult:
-    """Shared postprocessing and DownloadResult builder for Tier-1 and Public IG downloads."""
+    """Shared postprocessing, staging commit, and DownloadResult builder."""
     if request.mode == DownloadMode.AUDIO and (
         ffmpeg_info is None or not ffmpeg_info.available or not ffmpeg_info.ffmpeg_path
     ):
@@ -459,6 +467,19 @@ def _finalize_downloaded_files(
             suggestion="Switch to Image or Video mode to download photo items.",
         )
 
+    if dest_dir is not None and staging_root is not None:
+        committed: list[Path] = []
+        for fpath in processed:
+            committed.append(
+                commit_staged_file(
+                    fpath,
+                    dest_dir,
+                    staging_root=staging_root,
+                    overwrite=request.overwrite,
+                )
+            )
+        processed = committed
+
     result_mode = _resolve_result_mode(request.mode, processed)
     emit(
         ProgressEvent(
@@ -485,6 +506,7 @@ def _download_instagram_public_album(
     url: str,
     request: DownloadRequest,
     out_dir: Path,
+    staging_dir: Path,
     selected_indices: set[int] | None,
     existing_snapshot: set[str],
     ffmpeg_info: FFmpegInfo | None,
@@ -492,7 +514,7 @@ def _download_instagram_public_album(
     cancel_event: threading.Event | None,
     t0: float,
 ) -> DownloadResult | None:
-    """Download public Instagram /p/ or /tv/ slides anonymously with cancel-safe cleanup."""
+    """Download public Instagram /p/ or /tv/ slides anonymously inside isolated staging_dir."""
     pub_album = fetch_instagram_public_album(url, proxy=request.proxy)
     if pub_album is None:
         return None
@@ -505,10 +527,10 @@ def _download_instagram_public_album(
         return None
 
     total = len(filtered_slides)
-    target_dir = (
-        out_dir / sanitize_filename(pub_album.title, max_length=90)
+    staged_target_dir = (
+        staging_dir / sanitize_filename(pub_album.title, max_length=90)
         if (total > 1 and request.playlist_subfolder)
-        else out_dir
+        else staging_dir
     )
     local_saved: list[Path] = []
     try:
@@ -529,33 +551,32 @@ def _download_instagram_public_album(
             if slide.is_video:
                 opener = _build_ssl_opener(request.proxy)
                 req_v = urllib.request.Request(slide.url, headers={"User-Agent": _BROWSER_UA})
-                target_dir.mkdir(parents=True, exist_ok=True)
-                out_v = target_dir / f"{sanitize_filename(stem, max_length=120)}.mp4"
-                if not (out_v.exists() and not request.overwrite):
-                    tmp_v = out_v.with_suffix(".mp4.part")
-                    try:
-                        with opener.open(req_v, timeout=30.0) as resp, tmp_v.open("wb") as fh:
-                            while True:
-                                if cancel_event is not None and cancel_event.is_set():
-                                    raise DownloadCancelledError("Download cancelled by user.")
-                                chunk = resp.read(64 * 1024)
-                                if not chunk:
-                                    break
-                                fh.write(chunk)
-                        tmp_v.replace(out_v)
-                    except Exception:
-                        tmp_v.unlink(missing_ok=True)
-                        raise
+                staged_target_dir.mkdir(parents=True, exist_ok=True)
+                out_v = staged_target_dir / f"{sanitize_filename(stem, max_length=120)}.mp4"
+                tmp_v = out_v.with_suffix(".mp4.part")
+                try:
+                    with opener.open(req_v, timeout=30.0) as resp, tmp_v.open("wb") as fh:
+                        while True:
+                            if cancel_event is not None and cancel_event.is_set():
+                                raise DownloadCancelledError("Download cancelled by user.")
+                            chunk = resp.read(64 * 1024)
+                            if not chunk:
+                                break
+                            fh.write(chunk)
+                    tmp_v.replace(out_v)
+                except Exception:
+                    tmp_v.unlink(missing_ok=True)
+                    raise
                 local_saved.append(out_v)
             else:
                 local_saved.append(
                     _download_single_direct_image(
                         slide.url,
-                        target_dir,
+                        staged_target_dir,
                         stem,
                         referer=None,
                         proxy=request.proxy,
-                        overwrite=request.overwrite,
+                        overwrite=True,
                         image_format=request.image_format,
                         cancel_event=cancel_event,
                     )
@@ -574,6 +595,8 @@ def _download_instagram_public_album(
             emit=emit,
             cancel_event=cancel_event,
             finished_msg="Saved {count} Instagram item(s).",
+            dest_dir=out_dir,
+            staging_root=staging_dir,
         )
     except DownloadCancelledError:
         _cleanup_new_files(local_saved, existing_snapshot)
@@ -853,7 +876,20 @@ def download_gallery(
     selected_indices: set[int] | None = None
     max_selected_idx: int | None = None
     if request.playlist_items and request.playlist_items.strip():
-        parsed = parse_playlist_items(request.playlist_items)
+        try:
+            parsed = parse_playlist_items(request.playlist_items)
+        except ValueError as exc:
+            return DownloadResult(
+                success=False,
+                url=url,
+                mode=request.mode,
+                platform=platform,
+                extractor_used="gallery-dl",
+                elapsed_seconds=time.monotonic() - t0,
+                error_category="invalid_range",
+                error_message=str(exc),
+                suggestion="Use valid playlist/gallery indices like '1-5' or '1,3,5'.",
+            )
         if parsed:
             selected_indices = set(parsed)
             max_selected_idx = max(parsed)
@@ -862,284 +898,301 @@ def download_gallery(
     title_captured = ""
     extractor_used = "gallery-dl"
     last_error_msg: str | None = None
+    staging_dir = create_staging_dir(out_dir)
 
-    # Fast-path for unauthenticated public Instagram /p/ photo posts & albums
-    if not has_cookies and ig_shortcode is not None:
-        try:
-            pub_res = _download_instagram_public_album(
-                url=url,
-                request=request,
-                out_dir=out_dir,
-                selected_indices=selected_indices,
-                existing_snapshot=existing_snapshot,
-                ffmpeg_info=ffmpeg_info,
-                emit=_emit,
-                cancel_event=cancel_event,
-                t0=t0,
-            )
-            if pub_res is not None:
-                return pub_res
-        except DownloadCancelledError:
-            return _cancelled_result(url, request.mode, platform, "omnidl-instagram-public", t0)
-        except Exception as exc:
-            _LOGGER.debug("Public Instagram album fast-path failed: %s", exc)
-
-    # Tier 1: gallery-dl DownloadJob (configure BEFORE extractor.find(), clear config in finally)
     try:
-        gdl = _import_gallery_dl()
-        use_subfolder = bool(request.allow_playlist and request.playlist_subfolder)
-        with _GALLERY_LOCK:
+        # Fast-path for unauthenticated public Instagram /p/ photo posts & albums
+        if not has_cookies and ig_shortcode is not None:
             try:
-                _configure_gallery_dl(
-                    gdl,
-                    output_dir=out_dir,
-                    cookies_file=request.cookies_file,
-                    cookies_from_browser=request.cookies_from_browser,
-                    proxy=request.proxy,
-                    rate_limit=request.rate_limit,
-                    overwrite=request.overwrite,
-                    use_subfolder=use_subfolder,
-                )
-                ext_obj = gdl.extractor.find(url)
-                if ext_obj is not None:
-                    ext_cat = str(getattr(ext_obj, "category", "") or "")
-                    extractor_used = f"gallery-dl:{ext_cat or 'web'}"
-                    log_cap = _GalleryLogCapture()
-                    dl_loggers = [
-                        logging.getLogger(n) for n in {ext_cat, "download", "gallery-dl"} if n
-                    ]
-                    for lg in dl_loggers:
-                        lg.addHandler(log_cap)
-                    used_stems: set[str] = set()
-                    seen_count = 0
-                    last_media_selected = True
-
-                    class _OmniDLGalleryJob(gdl.job.DownloadJob):
-                        def handle_directory(self, kwdict: dict[str, Any]) -> None:
-                            nonlocal title_captured
-                            if cancel_event is not None and cancel_event.is_set():
-                                raise gdl.exception.TerminateExtraction()
-                            if not title_captured:
-                                title_captured = _extract_kw_title(
-                                    kwdict,
-                                    fallback=_extract_kw_author(kwdict) or f"{platform} Gallery",
-                                )
-                            if use_subfolder:
-                                kwdict["_omnidl_dir"] = sanitize_filename(
-                                    title_captured or f"{platform} Gallery", max_length=80
-                                )
-                            super().handle_directory(kwdict)
-
-                        def handle_url(self, item_url: str, kwdict: dict[str, Any]) -> None:
-                            nonlocal seen_count, title_captured, last_media_selected
-                            if cancel_event is not None and cancel_event.is_set():
-                                raise gdl.exception.TerminateExtraction()
-
-                            ext = str(kwdict.get("extension") or "").lower()
-                            is_companion_audio = ext in _AUDIO_EXTS and seen_count > 0
-                            if is_companion_audio:
-                                # Keep companion DASH audio aligned with its parent video selection
-                                if not last_media_selected:
-                                    return
-                                current_idx = seen_count
-                            else:
-                                seen_count += 1
-                                current_idx = seen_count
-                                if selected_indices is not None:
-                                    if max_selected_idx is not None and seen_count > max_selected_idx:
-                                        raise gdl.exception.StopExtraction()
-                                    if seen_count not in selected_indices:
-                                        last_media_selected = False
-                                        return
-                                last_media_selected = True
-
-                            if not title_captured:
-                                title_captured = _extract_kw_title(
-                                    kwdict,
-                                    fallback=_extract_kw_author(kwdict) or f"{platform} Image",
-                                )
-
-                            clean_stem = _build_clean_item_stem(
-                                kwdict,
-                                platform=platform,
-                                item_index=current_idx,
-                                used_stems=used_stems,
-                            )
-                            kwdict["_omnidl_stem"] = clean_stem
-
-                            _emit(
-                                ProgressEvent(
-                                    status="downloading",
-                                    filename=clean_stem,
-                                    message=f"[{current_idx}] Downloading media...",
-                                    item_index=current_idx,
-                                )
-                            )
-                            super().handle_url(item_url, kwdict)
-
-                            if cancel_event is not None and cancel_event.is_set():
-                                raise gdl.exception.TerminateExtraction()
-
-                            if self.pathfmt and self.pathfmt.path:
-                                downloaded_path = Path(self.pathfmt.path)
-                                if downloaded_path.is_file():
-                                    final_path = convert_image_file(
-                                        downloaded_path,
-                                        request.image_format,
-                                        overwrite=request.overwrite,
-                                    )
-                                    if final_path not in saved_files:
-                                        saved_files.append(final_path)
-
-                    try:
-                        dl_job = _OmniDLGalleryJob(ext_obj)
-                        dl_job.run()
-                    except gdl.exception.TerminateExtraction:
-                        _cleanup_new_files(saved_files, existing_snapshot)
-                        return _cancelled_result(url, request.mode, platform, extractor_used, t0)
-                    finally:
-                        for lg in dl_loggers:
-                            lg.removeHandler(log_cap)
-
-                    if log_cap.errors and not saved_files:
-                        last_error_msg = log_cap.errors[-1]
-            finally:
-                gdl.config.clear()
-
-        if saved_files:
-            return _finalize_downloaded_files(
-                saved_files,
-                request=request,
-                url=url,
-                platform=platform,
-                title=title_captured or f"{platform} Gallery",
-                extractor_used=extractor_used,
-                t0=t0,
-                ffmpeg_info=ffmpeg_info,
-                emit=_emit,
-                cancel_event=cancel_event,
-                finished_msg="Saved {count} file(s).",
-            )
-    except MissingDependencyError:
-        raise
-    except DownloadCancelledError:
-        _cleanup_new_files(saved_files, existing_snapshot)
-        return _cancelled_result(url, request.mode, platform, extractor_used, t0)
-    except Exception as exc:
-        last_error_msg = str(exc)
-
-    # Tier 1b: If gallery-dl failed/returned 0 on a public Instagram /p/ post, try anonymous GraphQL
-    if ig_shortcode is not None and has_cookies:
-        try:
-            pub_res = _download_instagram_public_album(
-                url=url,
-                request=request,
-                out_dir=out_dir,
-                selected_indices=selected_indices,
-                existing_snapshot=existing_snapshot,
-                ffmpeg_info=ffmpeg_info,
-                emit=_emit,
-                cancel_event=cancel_event,
-                t0=t0,
-            )
-            if pub_res is not None:
-                return pub_res
-        except DownloadCancelledError:
-            return _cancelled_result(url, request.mode, platform, "omnidl-instagram-public", t0)
-        except Exception:
-            pass
-
-    # Tier 2: Direct image URL or webpage OpenGraph image download
-    try:
-        _emit(
-            ProgressEvent(
-                status="fallback",
-                message="Extracting direct image / webpage cover...",
-            )
-        )
-        page_title, img_urls = _extract_web_page_images(url, proxy=request.proxy)
-        if img_urls:
-            filtered = (
-                [u for i, u in enumerate(img_urls, start=1) if i in selected_indices]
-                if selected_indices is not None
-                else img_urls
-            )
-            total = len(filtered)
-            target_dir = (
-                out_dir / sanitize_filename(page_title, max_length=90)
-                if (total > 1 and request.playlist_subfolder)
-                else out_dir
-            )
-            for idx, img_url in enumerate(filtered, start=1):
-                if cancel_event is not None and cancel_event.is_set():
-                    raise DownloadCancelledError("Download cancelled by user.")
-                stem = page_title if total == 1 else f"{page_title} ({idx:02d})"
-                _emit(
-                    ProgressEvent(
-                        status="downloading",
-                        percent=(idx - 1) / max(1, total) * 100.0,
-                        filename=stem,
-                        message=f"[{idx}/{total}] Downloading image...",
-                        item_index=idx,
-                        item_total=total,
-                    )
-                )
-                saved_path = _download_single_direct_image(
-                    img_url,
-                    target_dir,
-                    stem,
-                    referer=url,
-                    proxy=request.proxy,
-                    overwrite=request.overwrite,
-                    image_format=request.image_format,
+                pub_res = _download_instagram_public_album(
+                    url=url,
+                    request=request,
+                    out_dir=out_dir,
+                    staging_dir=staging_dir,
+                    selected_indices=selected_indices,
+                    existing_snapshot=existing_snapshot,
+                    ffmpeg_info=ffmpeg_info,
+                    emit=_emit,
                     cancel_event=cancel_event,
+                    t0=t0,
                 )
-                saved_files.append(saved_path)
+                if pub_res is not None:
+                    return pub_res
+            except DownloadCancelledError:
+                return _cancelled_result(url, request.mode, platform, "omnidl-instagram-public", t0)
+            except Exception as exc:
+                _LOGGER.debug("Public Instagram album fast-path failed: %s", exc)
+
+        # Tier 1: gallery-dl DownloadJob inside isolated staging_dir (never touches pre-existing user files)
+        try:
+            gdl = _import_gallery_dl()
+            use_subfolder = bool(request.allow_playlist and request.playlist_subfolder)
+            with _GALLERY_LOCK:
+                try:
+                    _configure_gallery_dl(
+                        gdl,
+                        output_dir=staging_dir,
+                        cookies_file=request.cookies_file,
+                        cookies_from_browser=request.cookies_from_browser,
+                        proxy=request.proxy,
+                        rate_limit=request.rate_limit,
+                        overwrite=True,
+                        use_subfolder=use_subfolder,
+                    )
+                    ext_obj = gdl.extractor.find(url)
+                    if ext_obj is not None:
+                        ext_cat = str(getattr(ext_obj, "category", "") or "")
+                        extractor_used = f"gallery-dl:{ext_cat or 'web'}"
+                        log_cap = _GalleryLogCapture()
+                        dl_loggers = [
+                            logging.getLogger(n) for n in {ext_cat, "download", "gallery-dl"} if n
+                        ]
+                        for lg in dl_loggers:
+                            lg.addHandler(log_cap)
+                        used_stems: set[str] = set()
+                        seen_count = 0
+                        last_media_selected = True
+
+                        class _OmniDLGalleryJob(gdl.job.DownloadJob):
+                            def handle_directory(self, kwdict: dict[str, Any]) -> None:
+                                nonlocal title_captured
+                                if cancel_event is not None and cancel_event.is_set():
+                                    raise gdl.exception.TerminateExtraction()
+                                if not title_captured:
+                                    title_captured = _extract_kw_title(
+                                        kwdict,
+                                        fallback=_extract_kw_author(kwdict) or f"{platform} Gallery",
+                                    )
+                                if use_subfolder:
+                                    kwdict["_omnidl_dir"] = sanitize_filename(
+                                        title_captured or f"{platform} Gallery", max_length=80
+                                    )
+                                super().handle_directory(kwdict)
+
+                            def handle_url(self, item_url: str, kwdict: dict[str, Any]) -> None:
+                                nonlocal seen_count, title_captured, last_media_selected
+                                if cancel_event is not None and cancel_event.is_set():
+                                    raise gdl.exception.TerminateExtraction()
+
+                                ext = str(kwdict.get("extension") or "").lower()
+                                is_companion_audio = ext in _AUDIO_EXTS and seen_count > 0
+                                if is_companion_audio:
+                                    # Keep companion DASH audio aligned with its parent video selection
+                                    if not last_media_selected:
+                                        return
+                                    current_idx = seen_count
+                                else:
+                                    seen_count += 1
+                                    current_idx = seen_count
+                                    if selected_indices is not None:
+                                        if max_selected_idx is not None and seen_count > max_selected_idx:
+                                            raise gdl.exception.StopExtraction()
+                                        if seen_count not in selected_indices:
+                                            last_media_selected = False
+                                            return
+                                    last_media_selected = True
+
+                                if not title_captured:
+                                    title_captured = _extract_kw_title(
+                                        kwdict,
+                                        fallback=_extract_kw_author(kwdict) or f"{platform} Image",
+                                    )
+
+                                clean_stem = _build_clean_item_stem(
+                                    kwdict,
+                                    platform=platform,
+                                    item_index=current_idx,
+                                    used_stems=used_stems,
+                                )
+                                kwdict["_omnidl_stem"] = clean_stem
+
+                                _emit(
+                                    ProgressEvent(
+                                        status="downloading",
+                                        filename=clean_stem,
+                                        message=f"[{current_idx}] Downloading media...",
+                                        item_index=current_idx,
+                                    )
+                                )
+                                super().handle_url(item_url, kwdict)
+
+                                if cancel_event is not None and cancel_event.is_set():
+                                    raise gdl.exception.TerminateExtraction()
+
+                                if self.pathfmt and self.pathfmt.path:
+                                    downloaded_path = Path(self.pathfmt.path)
+                                    if downloaded_path.is_file():
+                                        final_path = convert_image_file(
+                                            downloaded_path,
+                                            request.image_format,
+                                            overwrite=True,
+                                        )
+                                        if final_path not in saved_files:
+                                            saved_files.append(final_path)
+
+                        try:
+                            dl_job = _OmniDLGalleryJob(ext_obj)
+                            dl_job.run()
+                        except gdl.exception.TerminateExtraction:
+                            _cleanup_new_files(saved_files, existing_snapshot)
+                            return _cancelled_result(url, request.mode, platform, extractor_used, t0)
+                        finally:
+                            for lg in dl_loggers:
+                                lg.removeHandler(log_cap)
+
+                        if log_cap.errors and not saved_files:
+                            last_error_msg = log_cap.errors[-1]
+                finally:
+                    gdl.config.clear()
 
             if saved_files:
-                _emit(
-                    ProgressEvent(
-                        status="finished",
-                        percent=100.0,
-                        filename=saved_files[0].name,
-                        message=f"Saved {len(saved_files)} image(s).",
-                    )
-                )
-                return DownloadResult(
-                    success=True,
+                return _finalize_downloaded_files(
+                    saved_files,
+                    request=request,
                     url=url,
-                    mode=DownloadMode.IMAGE,
                     platform=platform,
-                    title=page_title,
-                    output_files=saved_files,
-                    extractor_used="omnidl-direct-image"
-                    if is_direct_image_url(url)
-                    else "omnidl-web-image",
-                    elapsed_seconds=time.monotonic() - t0,
+                    title=title_captured or f"{platform} Gallery",
+                    extractor_used=extractor_used,
+                    t0=t0,
+                    ffmpeg_info=ffmpeg_info,
+                    emit=_emit,
+                    cancel_event=cancel_event,
+                    finished_msg="Saved {count} file(s).",
+                    dest_dir=out_dir,
+                    staging_root=staging_dir,
                 )
-    except DownloadCancelledError:
-        _cleanup_new_files(saved_files, existing_snapshot)
-        return _cancelled_result(url, request.mode, platform, extractor_used, t0)
-    except Exception as exc:
-        if not last_error_msg:
+        except MissingDependencyError:
+            raise
+        except DownloadCancelledError:
+            _cleanup_new_files(saved_files, existing_snapshot)
+            return _cancelled_result(url, request.mode, platform, extractor_used, t0)
+        except Exception as exc:
             last_error_msg = str(exc)
 
-    err = (
-        classify_error(last_error_msg)
-        if last_error_msg
-        else UnavailableMediaError(
-            f"No downloadable media found at {url}.",
-            suggestion="If this post/story is private or requires login, select Browser Cookies or cookies.txt.",
+        # Tier 1b: If gallery-dl failed/returned 0 on a public Instagram /p/ post, try anonymous GraphQL
+        if ig_shortcode is not None and has_cookies:
+            try:
+                pub_res = _download_instagram_public_album(
+                    url=url,
+                    request=request,
+                    out_dir=out_dir,
+                    staging_dir=staging_dir,
+                    selected_indices=selected_indices,
+                    existing_snapshot=existing_snapshot,
+                    ffmpeg_info=ffmpeg_info,
+                    emit=_emit,
+                    cancel_event=cancel_event,
+                    t0=t0,
+                )
+                if pub_res is not None:
+                    return pub_res
+            except DownloadCancelledError:
+                return _cancelled_result(url, request.mode, platform, "omnidl-instagram-public", t0)
+            except Exception:
+                pass
+
+        # Tier 2: Direct image URL or webpage OpenGraph image download inside staging_dir
+        try:
+            _emit(
+                ProgressEvent(
+                    status="fallback",
+                    message="Extracting direct image / webpage cover...",
+                )
+            )
+            page_title, img_urls = _extract_web_page_images(url, proxy=request.proxy)
+            if img_urls:
+                filtered = (
+                    [u for i, u in enumerate(img_urls, start=1) if i in selected_indices]
+                    if selected_indices is not None
+                    else img_urls
+                )
+                total = len(filtered)
+                staged_dir = (
+                    staging_dir / sanitize_filename(page_title, max_length=90)
+                    if (total > 1 and request.playlist_subfolder)
+                    else staging_dir
+                )
+                for idx, img_url in enumerate(filtered, start=1):
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise DownloadCancelledError("Download cancelled by user.")
+                    stem = page_title if total == 1 else f"{page_title} ({idx:02d})"
+                    _emit(
+                        ProgressEvent(
+                            status="downloading",
+                            percent=(idx - 1) / max(1, total) * 100.0,
+                            filename=stem,
+                            message=f"[{idx}/{total}] Downloading image...",
+                            item_index=idx,
+                            item_total=total,
+                        )
+                    )
+                    saved_path = _download_single_direct_image(
+                        img_url,
+                        staged_dir,
+                        stem,
+                        referer=url,
+                        proxy=request.proxy,
+                        overwrite=True,
+                        image_format=request.image_format,
+                        cancel_event=cancel_event,
+                    )
+                    saved_files.append(saved_path)
+
+                if saved_files:
+                    committed_imgs = [
+                        commit_staged_file(
+                            p,
+                            out_dir,
+                            staging_root=staging_dir,
+                            overwrite=request.overwrite,
+                        )
+                        for p in saved_files
+                    ]
+                    _emit(
+                        ProgressEvent(
+                            status="finished",
+                            percent=100.0,
+                            filename=committed_imgs[0].name,
+                            message=f"Saved {len(committed_imgs)} image(s).",
+                        )
+                    )
+                    return DownloadResult(
+                        success=True,
+                        url=url,
+                        mode=DownloadMode.IMAGE,
+                        platform=platform,
+                        title=page_title,
+                        output_files=committed_imgs,
+                        extractor_used="omnidl-direct-image"
+                        if is_direct_image_url(url)
+                        else "omnidl-web-image",
+                        elapsed_seconds=time.monotonic() - t0,
+                    )
+        except DownloadCancelledError:
+            _cleanup_new_files(saved_files, existing_snapshot)
+            return _cancelled_result(url, request.mode, platform, extractor_used, t0)
+        except Exception as exc:
+            if not last_error_msg:
+                last_error_msg = str(exc)
+
+        err = (
+            classify_error(last_error_msg)
+            if last_error_msg
+            else UnavailableMediaError(
+                f"No downloadable media found at {url}.",
+                suggestion="If this post/story is private or requires login, select Browser Cookies or cookies.txt.",
+            )
         )
-    )
-    return DownloadResult(
-        success=False,
-        url=url,
-        mode=request.mode,
-        platform=platform,
-        extractor_used=extractor_used,
-        elapsed_seconds=time.monotonic() - t0,
-        error_category=err.category,
-        error_message=str(err),
-        suggestion=err.suggestion,
-    )
+        return DownloadResult(
+            success=False,
+            url=url,
+            mode=request.mode,
+            platform=platform,
+            extractor_used=extractor_used,
+            elapsed_seconds=time.monotonic() - t0,
+            error_category=err.category,
+            error_message=str(err),
+            suggestion=err.suggestion,
+        )
+    finally:
+        cleanup_staging_dir(staging_dir)

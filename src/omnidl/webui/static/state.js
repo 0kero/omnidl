@@ -23,6 +23,9 @@ window.OmniApp = (() => {
     lastInfo: null,
     lastInspectUrl: "",
     inspectSeq: 0,
+    estimateSeq: 0,
+    historySeq: 0,
+    userOverrodeMode: false,
     downloading: false,
     queueRunning: false,
     lastSavedFiles: [],
@@ -67,15 +70,31 @@ window.OmniApp = (() => {
   function showConfirm(title, body, confirmLabel = "Confirm") {
     return new Promise((resolve) => {
       const overlay = $("modalOverlay");
+      const prevFocus = document.activeElement;
+      const cancelBtn = $("modalCancelBtn");
+      const confirmBtn = $("modalConfirmBtn");
       $("modalTitle").textContent = title;
       $("modalBody").textContent = body;
-      $("modalConfirmBtn").textContent = confirmLabel;
+      confirmBtn.textContent = confirmLabel;
       overlay.classList.remove("hidden");
+      cancelBtn.focus();
 
+      const focusables = [cancelBtn, confirmBtn];
       const onKeyDown = (e) => {
         if (e.key === "Escape") {
           e.preventDefault();
           cleanup(false);
+          return;
+        }
+        if (e.key === "Tab") {
+          const idx = focusables.indexOf(document.activeElement);
+          if (e.shiftKey) {
+            e.preventDefault();
+            focusables[(idx <= 0 ? focusables.length : idx) - 1].focus();
+          } else {
+            e.preventDefault();
+            focusables[(idx + 1) % focusables.length].focus();
+          }
         }
       };
       const onBackdrop = (e) => {
@@ -83,15 +102,18 @@ window.OmniApp = (() => {
       };
       const cleanup = (ans) => {
         overlay.classList.add("hidden");
-        $("modalConfirmBtn").onclick = null;
-        $("modalCancelBtn").onclick = null;
+        confirmBtn.onclick = null;
+        cancelBtn.onclick = null;
         overlay.removeEventListener("click", onBackdrop);
         document.removeEventListener("keydown", onKeyDown);
+        if (prevFocus && typeof prevFocus.focus === "function") {
+          prevFocus.focus();
+        }
         resolve(ans);
       };
 
-      $("modalConfirmBtn").onclick = () => cleanup(true);
-      $("modalCancelBtn").onclick = () => cleanup(false);
+      confirmBtn.onclick = () => cleanup(true);
+      cancelBtn.onclick = () => cleanup(false);
       overlay.addEventListener("click", onBackdrop);
       document.addEventListener("keydown", onKeyDown);
     });

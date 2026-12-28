@@ -231,7 +231,7 @@
         return `
           <label class="pl-entry-item">
             <input type="checkbox" data-pl-idx="${e.index}" ${checked} />
-            <span dir="auto">${String(e.index).padStart(2, "0")}. ${escapeHtml(e.title)}${dur}</span>
+            <span dir="auto">${String(e.index).padStart(2, "0")}. <bdi>${escapeHtml(e.title)}</bdi>${dur}</span>
           </label>
         `;
       })

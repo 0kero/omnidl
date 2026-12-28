@@ -14,7 +14,16 @@ _CONFIGURED = False
 _REDACT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
-            r"(sessionid|session_id|sapisid|psid|sid|csrftoken|ds_user_id|ig_did|rur|"
+            r'("(?:sessionid|session_id|sapisid|psid|sid|csrftoken|ds_user_id|ig_did|rur|'
+            r'auth_token|access_token|refresh_token|api_key|client_secret|token|password|secret)"'
+            r'\s*:\s*)"[^"]*"',
+            re.IGNORECASE,
+        ),
+        r'\1"[REDACTED]"',
+    ),
+    (
+        re.compile(
+            r"\b(sessionid|session_id|sapisid|psid|sid|csrftoken|ds_user_id|ig_did|rur|"
             r"auth_token|access_token|refresh_token|api_key|client_secret|token|password|secret)"
             r"\s*[=:]\s*\S+",
             re.IGNORECASE,
@@ -27,7 +36,8 @@ _REDACT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     (
         re.compile(
-            r"([A-Za-z]:[\\/][^:\r\n\"']*?cookies[^:\r\n\"']*?\.txt|"
+            r"(?:[A-Za-z]:[\\/][^:\r\n\"']*?cookies[^:\r\n\"']*?\.txt|"
+            r"\\\\[^\\/\r\n\"']+\\[^:\r\n\"']*?cookies[^:\r\n\"']*?\.txt|"
             r"(?<![A-Za-z0-9_])/(?:[^\s\"']*/)*[^\s\"']*cookies[^\s\"']*\.txt)",
             re.IGNORECASE,
         ),

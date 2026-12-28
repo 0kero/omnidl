@@ -22,12 +22,12 @@ from omnidl.url_utils import detect_platform, has_playlist_context, parse_playli
 
 
 def test_spotify_url_parsing_and_platform_detection() -> None:
-    track_url = "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT?si=123"
-    intl_pl = "https://open.spotify.com/intl-ar/playlist/37i9dQZF1DXcBWIGoYBM5M"
+    track_url = "https://open.spotify.com/track/SampleTrack0000000001?si=123"
+    intl_pl = "https://open.spotify.com/intl-ar/playlist/SamplePlaylist00000001"
     assert is_spotify_url(track_url) is True
     assert detect_platform(track_url) == "Spotify"
-    assert parse_spotify_url(track_url) == ("track", "4cOdK2wGLETKBW3PvgPWqT")
-    assert parse_spotify_url(intl_pl) == ("playlist", "37i9dQZF1DXcBWIGoYBM5M")
+    assert parse_spotify_url(track_url) == ("track", "SampleTrack0000000001")
+    assert parse_spotify_url(intl_pl) == ("playlist", "SamplePlaylist00000001")
     assert has_playlist_context(intl_pl) == (True, False)
 
 
@@ -38,14 +38,14 @@ def test_parse_spotify_embed_html_track_and_playlist() -> None:
                 "state": {
                     "data": {
                         "entity": {
-                            "name": "Blinding Lights",
+                            "name": "Midnight Horizon",
                             "duration": 200040,
-                            "artists": [{"name": "The Weeknd"}],
-                            "albumOfTrack": {"name": "After Hours"},
+                            "artists": [{"name": "Sample Artist"}],
+                            "albumOfTrack": {"name": "Sample Album"},
                             "visualIdentity": {
                                 "image": [
-                                    {"url": "https://i.scdn.co/small.jpg", "maxWidth": 64},
-                                    {"url": "https://i.scdn.co/large.jpg", "maxWidth": 640},
+                                    {"url": "https://cdn.example.com/small.jpg", "maxWidth": 64},
+                                    {"url": "https://cdn.example.com/large.jpg", "maxWidth": 640},
                                 ]
                             },
                         }
@@ -55,13 +55,13 @@ def test_parse_spotify_embed_html_track_and_playlist() -> None:
         }
     }
     html = f'<html><script id="__NEXT_DATA__" type="application/json">{json.dumps(track_payload)}</script></html>'
-    col = parse_spotify_embed_html(html, "track", "0VjIjW4GlUZAMYd2vXMi3b")
+    col = parse_spotify_embed_html(html, "track", "SampleTrack0000000002")
     assert col is not None
     assert col.is_collection is False
     assert len(col.tracks) == 1
-    assert col.tracks[0].title == "Blinding Lights"
-    assert col.tracks[0].artist_display == "The Weeknd"
-    assert col.tracks[0].cover_url == "https://i.scdn.co/large.jpg"
+    assert col.tracks[0].title == "Midnight Horizon"
+    assert col.tracks[0].artist_display == "Sample Artist"
+    assert col.tracks[0].cover_url == "https://cdn.example.com/large.jpg"
     assert col.tracks[0].duration_seconds == pytest.approx(200.04)
 
     pl_payload = {
@@ -92,24 +92,24 @@ def test_parse_spotify_embed_html_track_and_playlist() -> None:
 
 
 def test_youtube_matcher_prefers_official_duration_match() -> None:
-    track = SpotifyTrack(title="Blinding Lights", artists=["The Weeknd"], duration_seconds=200.0)
+    track = SpotifyTrack(title="Midnight Horizon", artists=["Sample Artist"], duration_seconds=200.0)
     candidates = [
         {
             "id": "bad1",
-            "title": "Blinding Lights 1 Hour Loop Slowed Reverb",
+            "title": "Midnight Horizon 1 Hour Loop Slowed Reverb",
             "channel": "Random Loops",
             "duration": 3600,
         },
         {
             "id": "bad2",
-            "title": "Vocal Coach Reaction to Blinding Lights",
+            "title": "Vocal Coach Reaction to Midnight Horizon",
             "channel": "React Guy",
             "duration": 620,
         },
         {
             "id": "good1",
-            "title": "Blinding Lights",
-            "channel": "The Weeknd - Topic",
+            "title": "Midnight Horizon",
+            "channel": "Sample Artist - Topic",
             "duration": 201,
         },
     ]
@@ -367,9 +367,11 @@ def test_spotify_resolver_pagination_bearer_guard_oembed_and_scoring(
     )
     assert s_good > s_mid
     assert select_best_youtube_url(tr, []) is None
-    assert select_best_youtube_url(tr, [{"webpage_url": "https://www.youtube.com/watch?v=Sample1"}]) == (
-        "https://www.youtube.com/watch?v=Sample1"
-    )
+    assert select_best_youtube_url(tr, [{"webpage_url": "https://www.youtube.com/watch?v=Sample0"}]) is None
+    assert select_best_youtube_url(
+        tr,
+        [{"title": "Desert Wind Melody", "webpage_url": "https://www.youtube.com/watch?v=Sample1"}],
+    ) == ("https://www.youtube.com/watch?v=Sample1")
 
     assert _download_cover_bytes(None) is None
 

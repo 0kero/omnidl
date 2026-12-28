@@ -10,6 +10,7 @@ from typing import Any
 
 from .ffmpeg_resolver import FFmpegInfo
 from .models import AudioFormat, DownloadMode, DownloadRequest
+from .url_utils import parse_browser_cookie_spec
 
 # Formats that cleanly support cover art embedding via FFmpeg/Mutagen
 _THUMBNAIL_CAPABLE_AUDIO = frozenset(
@@ -196,7 +197,10 @@ def build_format_selector(request: DownloadRequest, *, has_ffmpeg: bool) -> str:
     # Full DASH/HLS separation + FFmpeg merge
     if max_h is None:
         if request.compat_mp4:
+            # Allow >1080p (4K/1440p) streams on Best instead of silently capping to 1080p avc1,
+            # while still preferring native H.264+AAC at <=1080p for fast WhatsApp compatibility.
             return (
+                "bestvideo[height>1080]+bestaudio/"
                 "bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/"
                 "bestvideo[vcodec=h264]+bestaudio[acodec=aac]/"
                 "best[vcodec^=avc1][acodec^=mp4a]/"
@@ -206,6 +210,13 @@ def build_format_selector(request: DownloadRequest, *, has_ffmpeg: bool) -> str:
         return "bestvideo+bestaudio/best"
 
     if request.compat_mp4:
+        if max_h > 1080:
+            # YouTube has no H.264/avc1 above 1080p; do not cap 1440p/4K requests down to 1080p
+            return (
+                f"bestvideo[height<={max_h}][ext=mp4]+bestaudio[ext=m4a]/"
+                f"bestvideo[height<={max_h}]+bestaudio/"
+                f"best[height<={max_h}]/best"
+            )
         return (
             f"bestvideo[height<={max_h}][vcodec^=avc1]+bestaudio[acodec^=mp4a]/"
             f"bestvideo[height<={max_h}][vcodec=h264]+bestaudio[acodec=aac]/"
@@ -215,6 +226,23 @@ def build_format_selector(request: DownloadRequest, *, has_ffmpeg: bool) -> str:
             f"best[height<={max_h}]/best"
         )
     return f"bestvideo[height<={max_h}]+bestaudio/best[height<={max_h}]/best"
+
+
+def _validate_filename_template(template: str) -> str:
+    """Block path traversal ('..') and absolute paths in user-provided filename templates."""
+    cleaned = template.strip()
+    if not cleaned:
+        raise ValueError("Filename template cannot be empty.")
+    if (
+        cleaned.startswith(("/", "\\"))
+        or re.match(r"^[A-Za-z]:", cleaned)
+        or Path(cleaned).is_absolute()
+    ):
+        raise ValueError("Filename template must be a relative path inside the output folder.")
+    parts = Path(cleaned.replace("\\", "/")).parts
+    if any(part == ".." for part in parts):
+        raise ValueError("Filename template cannot contain parent directory traversal ('..').")
+    return cleaned
 
 
 def _clip_filename_tag(seconds: float) -> str:
@@ -234,28 +262,30 @@ def build_ytdlp_options(
     postprocessor_hooks: list[Any] | None = None,
     logger: Any | None = None,
     impersonate_target: Any | None = None,
+    staging_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Construct a complete yt-dlp options dictionary."""
     has_ffmpeg = ffmpeg_info.available
-    output_dir = Path(request.output_dir).expanduser()
+    output_dir = Path(staging_dir) if staging_dir is not None else Path(request.output_dir).expanduser()
     output_dir.mkdir(parents=True, exist_ok=True)
 
+    id_tag = " __oid_%(id)s__" if staging_dir is not None else ""
     quality_tag = "%(height& [{}p]|)s" if request.mode == DownloadMode.VIDEO else ""
     if request.filename_template:
-        template = request.filename_template
+        template = _validate_filename_template(request.filename_template)
     elif request.allow_playlist and request.playlist_subfolder:
         template = (
             f"%(playlist_title,playlist_id|Playlist).80B/"
-            f"%(playlist_index,autonumber)02d - %(title).130B{quality_tag}.%(ext)s"
+            f"%(playlist_index,autonumber)02d - %(title).120B{id_tag}{quality_tag}.%(ext)s"
         )
     elif request.allow_playlist:
-        template = f"%(playlist_index,autonumber)02d - %(title).130B{quality_tag}.%(ext)s"
+        template = f"%(playlist_index,autonumber)02d - %(title).120B{id_tag}{quality_tag}.%(ext)s"
     elif request.clip is not None:
         s_tag = _clip_filename_tag(request.clip.start)
         e_tag = _clip_filename_tag(request.clip.end)
-        template = f"%(title).130B{quality_tag} ({s_tag}-{e_tag}).%(ext)s"
+        template = f"%(title).120B{id_tag}{quality_tag} ({s_tag}-{e_tag}).%(ext)s"
     else:
-        template = f"%(title).150B{quality_tag}.%(ext)s"
+        template = f"%(title).140B{id_tag}{quality_tag}.%(ext)s"
     outtmpl = str(output_dir / template)
 
     opts: dict[str, Any] = {
@@ -268,7 +298,7 @@ def build_ytdlp_options(
         "fragment_retries": request.retries,
         "concurrent_fragment_downloads": max(1, min(16, int(request.concurrent_fragments))),
         "windowsfilenames": True,
-        "overwrites": request.overwrite,
+        "overwrites": True if staging_dir is not None else request.overwrite,
         "quiet": True,
         "no_warnings": True,
         "noprogress": True,
@@ -284,7 +314,9 @@ def build_ytdlp_options(
         opts["ffmpeg_location"] = ffmpeg_info.ytdlp_location
 
     if request.cookies_from_browser:
-        opts["cookiesfrombrowser"] = (request.cookies_from_browser.strip().lower(),)
+        spec = parse_browser_cookie_spec(request.cookies_from_browser)
+        if spec:
+            opts["cookiesfrombrowser"] = spec
     elif request.cookies_file:
         opts["cookiefile"] = str(Path(request.cookies_file).expanduser())
 
@@ -312,23 +344,10 @@ def build_ytdlp_options(
             opts["writesubtitles"] = True
             opts["writeautomaticsub"] = bool(request.write_auto_subtitles)
             opts["subtitleslangs"] = request.subtitle_langs or ["en"]
-            opts["subtitlesformat"] = "vtt/srt/best"
-            if has_ffmpeg:
-                postprocessors.append({"key": "FFmpegEmbedSubtitle"})
-        if has_ffmpeg and request.embed_metadata:
-            postprocessors.append(
-                {
-                    "key": "FFmpegMetadata",
-                    "add_metadata": True,
-                    # Full-video chapters span the original duration (e.g. 49:41) and break clipped MP4 duration!
-                    "add_chapters": request.clip is None,
-                }
-            )
-        # Note: intentionally do NOT run EmbedThumbnail on MP4 video files.
-        # Adding an attached_pic MJPEG/PNG stream to MP4 breaks WhatsApp ("Unsupported")
-        # and corrupts vertical Reel aspect ratios in Windows Media Player.
+            opts["subtitlesformat"] = "vtt/srt/ttml/best"
+            opts["sleep_interval_subtitles"] = 2
     else:
-        # Audio-only extraction pipeline
+        # Audio-only extraction runs before SponsorBlock / metadata / cover art
         if has_ffmpeg:
             codec = request.audio_format.value
             postprocessors.append(
@@ -338,19 +357,9 @@ def build_ytdlp_options(
                     "preferredquality": request.audio_bitrate,
                 }
             )
-            if request.embed_metadata:
-                postprocessors.append(
-                    {
-                        "key": "FFmpegMetadata",
-                        "add_metadata": True,
-                        "add_chapters": request.clip is None,
-                    }
-                )
-            if request.embed_thumbnail and request.audio_format in _THUMBNAIL_CAPABLE_AUDIO:
-                opts["writethumbnail"] = True
-                postprocessors.append({"key": "EmbedThumbnail"})
 
-    # SponsorBlock (YouTube)
+    # SponsorBlock (YouTube) MUST run BEFORE FFmpegMetadata / FFmpegEmbedSubtitle / EmbedThumbnail
+    # so ModifyChapters populates info['chapters'] before FFmpegMetadata writes them into the file!
     if has_ffmpeg and request.sponsorblock in ("mark", "remove"):
         categories = ["sponsor", "selfpromo", "interaction", "intro", "outro"]
         postprocessors.append({"key": "SponsorBlock", "categories": categories})
@@ -362,6 +371,36 @@ def build_ytdlp_options(
                 else set(),
             }
         )
+
+    if request.mode == DownloadMode.VIDEO:
+        if has_ffmpeg and request.subtitles:
+            postprocessors.append({"key": "FFmpegEmbedSubtitle"})
+        if has_ffmpeg and (request.embed_metadata or request.sponsorblock == "mark"):
+            postprocessors.append(
+                {
+                    "key": "FFmpegMetadata",
+                    "add_metadata": bool(request.embed_metadata),
+                    # Full-video chapters span the original duration and break clipped MP4 duration!
+                    "add_chapters": (request.clip is None)
+                    and (bool(request.embed_metadata) or request.sponsorblock == "mark"),
+                }
+            )
+        # Note: intentionally do NOT run EmbedThumbnail on MP4 video files.
+        # Adding an attached_pic MJPEG/PNG stream to MP4 breaks WhatsApp ("Unsupported")
+        # and corrupts vertical Reel aspect ratios in Windows Media Player.
+    else:
+        if has_ffmpeg and (request.embed_metadata or request.sponsorblock == "mark"):
+            postprocessors.append(
+                {
+                    "key": "FFmpegMetadata",
+                    "add_metadata": bool(request.embed_metadata),
+                    "add_chapters": (request.clip is None)
+                    and (bool(request.embed_metadata) or request.sponsorblock == "mark"),
+                }
+            )
+        if has_ffmpeg and request.embed_thumbnail and request.audio_format in _THUMBNAIL_CAPABLE_AUDIO:
+            opts["writethumbnail"] = True
+            postprocessors.append({"key": "EmbedThumbnail"})
 
     # Clipping / section download (applies to single media items, not multi-item playlists)
     if request.clip is not None and not request.allow_playlist:

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .config import UserConfig, load_config, reset_config, save_config
+from .config import UserConfig, load_config, proxy_has_credentials, reset_config, save_config
 from .doctor import run_doctor
 from .engine import DownloadEngine, preflight_storage_check
 from .ffmpeg_resolver import resolve_and_expose_ffmpeg
@@ -32,6 +32,7 @@ from .queue_manager import QueueItem, QueueManager
 from .queue_store import QueueStore
 from .size_estimator import estimate_download_size
 from .updater import (
+    AppUpdateCheckResult,
     check_for_app_update,
     check_for_updates,
     get_active_gallery_dl_version,
@@ -293,21 +294,34 @@ class OmniDLService:
                         raise ValueError(
                             "Proxy URL must start with http://, https://, socks4://, or socks5://."
                         )
+                    if proxy_has_credentials(raw_proxy):
+                        raise ValueError(
+                            "Proxy credentials (user:pass@) cannot be saved in config.json for security. "
+                            "Use a local/unauthenticated proxy or pass --proxy per session."
+                        )
                     value = raw_proxy
                 else:
                     value = None
             elif key == "cookies_from_browser":
-                raw_browser = str(value).strip().lower() if value is not None else ""
-                if raw_browser in ("", "none", "off"):
+                raw_browser = str(value).strip() if value is not None else ""
+                low_browser = raw_browser.lower()
+                if low_browser in ("", "none", "off"):
                     value = None
                 else:
-                    base_browser = raw_browser.split(":", 1)[0]
+                    if ":" in raw_browser:
+                        base_browser, prof = raw_browser.split(":", 1)
+                        base_browser = base_browser.strip().lower()
+                        prof = prof.strip()
+                        normalized_browser = f"{base_browser}:{prof}" if prof else base_browser
+                    else:
+                        base_browser = low_browser
+                        normalized_browser = base_browser
                     if base_browser not in valid_browsers:
                         allowed = ", ".join(sorted(valid_browsers))
                         raise ValueError(
                             f"Unsupported browser '{value}'. Choose from: {allowed}."
                         )
-                    value = raw_browser
+                    value = normalized_browser
             elif key == "default_image_format":
                 value = ImageFormat.parse(str(value or "original")).value
             elif key == "sponsorblock":
@@ -321,11 +335,16 @@ class OmniDLService:
             setattr(cfg, key, value)
         save_config(cfg, self._config_path)
         self._config = cfg
+        if "ffmpeg_location" in patch:
+            self._engine._custom_ffmpeg = cfg.ffmpeg_location
+            self._engine._cached_ffmpeg = None
         return asdict(cfg)
 
     def reset_settings(self) -> dict[str, Any]:
         cfg = reset_config(self._config_path)
         self._config = cfg
+        self._engine._custom_ffmpeg = cfg.ffmpeg_location
+        self._engine._cached_ffmpeg = None
         return asdict(cfg)
 
     def get_diagnostics(self, *, bootstrap_ffmpeg: bool = False) -> dict[str, Any]:
@@ -422,9 +441,15 @@ class OmniDLService:
 
         if "cookies_from_browser" in payload:
             raw_browser = payload["cookies_from_browser"]
-            cookies_browser = (
-                str(raw_browser).strip().lower() or None if raw_browser is not None else None
-            )
+            if raw_browser is not None and str(raw_browser).strip():
+                rb = str(raw_browser).strip()
+                if ":" in rb:
+                    b_name, b_prof = rb.split(":", 1)
+                    cookies_browser = f"{b_name.strip().lower()}:{b_prof.strip()}" if b_prof.strip() else b_name.strip().lower()
+                else:
+                    cookies_browser = rb.lower()
+            else:
+                cookies_browser = None
         else:
             cookies_browser = cfg.cookies_from_browser
 
@@ -550,7 +575,15 @@ class OmniDLService:
                 "gallery_dl_latest": eng_chk.gallery_dl_latest,
                 "error": eng_chk.error,
             }
-        app_chk = check_for_app_update(self._app_version)
+        if self._config.check_app_updates:
+            app_chk = check_for_app_update(self._app_version)
+        else:
+            app_chk = AppUpdateCheckResult(
+                current_version=self._app_version,
+                latest_version=self._app_version,
+                update_available=False,
+                error=None,
+            )
         return {
             "engine": engine_payload,
             "app": asdict(app_chk),

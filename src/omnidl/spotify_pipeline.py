@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -80,7 +81,8 @@ def run_spotify_download(
     )
     target_dir.mkdir(parents=True, exist_ok=True)
 
-    cover_cache: dict[str, bytes | None] = {}
+    cover_cache: OrderedDict[str, bytes | None] = OrderedDict()
+    max_cover_cache = 128
     saved_files: list[Path] = []
     failed_tracks: list[str] = []
     skipped_tracks = 0
@@ -176,10 +178,14 @@ def run_spotify_download(
         if isinstance(out, DownloadResult) and out.success and out.output_files:
             cover_bytes = None
             if request.embed_thumbnail and track.cover_url:
-                if track.cover_url not in cover_cache:
+                if track.cover_url in cover_cache:
+                    cover_cache.move_to_end(track.cover_url)
+                else:
                     cover_cache[track.cover_url] = download_cover_fn(
                         track.cover_url, proxy=request.proxy
                     )
+                    while len(cover_cache) > max_cover_cache:
+                        cover_cache.popitem(last=False)
                 cover_bytes = cover_cache[track.cover_url]
             for file_path in out.output_files:
                 if request.embed_metadata or request.embed_thumbnail:

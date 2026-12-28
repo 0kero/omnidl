@@ -30,6 +30,51 @@ _MEDIA_URL_REGEX = re.compile(
     re.IGNORECASE,
 )
 
+_ALLOWED_DIRECT_MEDIA_EXTS = frozenset(
+    {
+        ".mp4",
+        ".mkv",
+        ".webm",
+        ".mov",
+        ".m4v",
+        ".avi",
+        ".mp3",
+        ".m4a",
+        ".wav",
+        ".flac",
+        ".ogg",
+        ".opus",
+        ".aac",
+    }
+)
+_MANIFEST_EXTS = frozenset({".m3u8", ".mpd"})
+_MEDIA_MIME_TO_EXT: dict[str, str] = {
+    "video/mp4": ".mp4",
+    "video/webm": ".webm",
+    "video/quicktime": ".mov",
+    "video/x-matroska": ".mkv",
+    "video/x-msvideo": ".avi",
+    "audio/mpeg": ".mp3",
+    "audio/mp4": ".m4a",
+    "audio/aac": ".aac",
+    "audio/ogg": ".ogg",
+    "audio/opus": ".opus",
+    "audio/flac": ".flac",
+    "audio/wav": ".wav",
+    "audio/x-wav": ".wav",
+    "audio/webm": ".webm",
+}
+_DISALLOWED_DIRECT_MIMES = (
+    "text/",
+    "application/json",
+    "application/xml",
+    "application/xhtml",
+    "application/javascript",
+    "application/vnd.apple.mpegurl",
+    "application/x-mpegurl",
+    "application/dash+xml",
+)
+
 
 @dataclass
 class FallbackMedia:
@@ -218,16 +263,16 @@ def download_direct_stream(
     on_progress: Callable[[ProgressEvent], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> Path:
-    """Stream a direct media URL to disk with progress reporting, speed/ETA, and cancellation."""
+    """Stream a direct media URL to disk with strict extension/MIME/Content-Length validation."""
     if cancel_event is not None and cancel_event.is_set():
         raise DownloadCancelledError("Download cancelled by user.")
 
+    url_ext = Path(urlparse(media_url).path).suffix.lower()
+    if url_ext in _MANIFEST_EXTS:
+        raise ValueError(f"Refusing to save streaming manifest ({url_ext}) directly as a raw file.")
+
     output_dir.mkdir(parents=True, exist_ok=True)
-    ext = Path(urlparse(media_url).path).suffix.lower()
-    if not ext or len(ext) > 6:
-        ext = ".mp4"
     safe_name = sanitize_filename(title)
-    dest = _resolve_unique_path(output_dir / f"{safe_name}{ext}", overwrite=overwrite)
 
     opener = build_ssl_opener(proxy)
 
@@ -236,42 +281,74 @@ def download_direct_stream(
         headers["Referer"] = referer
     req = urllib.request.Request(media_url, headers=headers)
 
-    part_file = dest.with_suffix(dest.suffix + ".part")
+    part_file: Path | None = None
     downloaded = 0
     started_at = time.monotonic()
     try:
-        with opener.open(req, timeout=timeout) as resp, part_file.open("wb") as fh:
+        with opener.open(req, timeout=timeout) as resp:
+            ct_raw = str(resp.headers.get("Content-Type") or "")
+            ct_main = ct_raw.split(";", 1)[0].strip().lower()
+            if ct_main and any(ct_main.startswith(bad) for bad in _DISALLOWED_DIRECT_MIMES):
+                raise ValueError(
+                    f"Server returned non-media content ({ct_main}) instead of a media stream."
+                )
+
+            final_ext = Path(urlparse(resp.geturl() or media_url).path).suffix.lower()
+            if final_ext in _MANIFEST_EXTS:
+                raise ValueError(
+                    f"Refusing to save streaming manifest ({final_ext}) directly as a raw file."
+                )
+
+            if url_ext in _ALLOWED_DIRECT_MEDIA_EXTS:
+                ext = url_ext
+            elif final_ext in _ALLOWED_DIRECT_MEDIA_EXTS:
+                ext = final_ext
+            elif ct_main in _MEDIA_MIME_TO_EXT:
+                ext = _MEDIA_MIME_TO_EXT[ct_main]
+            else:
+                ext = ".mp4"
+
+            dest = _resolve_unique_path(output_dir / f"{safe_name}{ext}", overwrite=overwrite)
+            part_file = dest.with_suffix(dest.suffix + ".part")
+
             total_header = resp.headers.get("Content-Length")
-            total_bytes = int(total_header) if total_header and total_header.isdigit() else None
+            total_bytes = int(total_header) if total_header and total_header.strip().isdigit() else None
             chunk_size = 64 * 1024
-            while True:
-                if cancel_event is not None and cancel_event.is_set():
-                    raise DownloadCancelledError("Download cancelled by user.")
-                chunk = resp.read(chunk_size)
-                if not chunk:
-                    break
-                fh.write(chunk)
-                downloaded += len(chunk)
-                if on_progress is not None:
-                    elapsed = max(0.001, time.monotonic() - started_at)
-                    speed = downloaded / elapsed
-                    eta = ((total_bytes - downloaded) / speed) if (total_bytes and speed > 0) else None
-                    pct = (downloaded / total_bytes * 100.0) if total_bytes else None
-                    on_progress(
-                        ProgressEvent(
-                            status="downloading",
-                            percent=pct,
-                            downloaded_bytes=downloaded,
-                            total_bytes=total_bytes,
-                            speed_bytes_per_sec=speed,
-                            eta_seconds=eta,
-                            filename=dest.name,
-                            message=f"Downloading {dest.name}",
+            with part_file.open("wb") as fh:
+                while True:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise DownloadCancelledError("Download cancelled by user.")
+                    chunk = resp.read(chunk_size)
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    downloaded += len(chunk)
+                    if on_progress is not None:
+                        elapsed = max(0.001, time.monotonic() - started_at)
+                        speed = downloaded / elapsed
+                        eta = ((total_bytes - downloaded) / speed) if (total_bytes and speed > 0) else None
+                        pct = (downloaded / total_bytes * 100.0) if total_bytes else None
+                        on_progress(
+                            ProgressEvent(
+                                status="downloading",
+                                percent=pct,
+                                downloaded_bytes=downloaded,
+                                total_bytes=total_bytes,
+                                speed_bytes_per_sec=speed,
+                                eta_seconds=eta,
+                                filename=dest.name,
+                                message=f"Downloading {dest.name}",
+                            )
                         )
-                    )
+        if downloaded == 0:
+            raise ValueError("Server returned an empty media stream (0 bytes).")
+        if total_bytes is not None and downloaded < total_bytes:
+            raise ValueError(
+                f"Incomplete stream download ({downloaded} of {total_bytes} bytes received)."
+            )
         part_file.replace(dest)
     except Exception:
-        if part_file.exists():
+        if part_file is not None and part_file.exists():
             part_file.unlink(missing_ok=True)
         raise
 

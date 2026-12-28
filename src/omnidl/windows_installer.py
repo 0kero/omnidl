@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import os
 import shutil
@@ -27,50 +28,92 @@ def _dir_size_kb(root: Path) -> int:
 
 
 def _ps_quote(value: Path | str) -> str:
-    """Escape single quotes for safe PowerShell single-quoted string literals."""
-    return str(value).replace("'", "''")
+    """Escape ASCII and Unicode smart single quotes for safe PowerShell literals."""
+    s = str(value)
+    for ch in ("'", "\u2018", "\u2019", "\u201a", "\u201b"):
+        s = s.replace(ch, ch + ch)
+    return s
+
+
+def _encode_ps_command(script: str) -> str:
+    return base64.b64encode(script.encode("utf-16le")).decode("ascii")
 
 
 def _create_shortcut(shortcut_path: Path, target_exe: Path, icon_path: Path, desc: str) -> None:
     shortcut_path.parent.mkdir(parents=True, exist_ok=True)
     ps_script = (
         "$ws = New-Object -ComObject WScript.Shell; "
-        f"$sc = $ws.CreateShortcut('{_ps_quote(shortcut_path)}'); "
-        f"$sc.TargetPath = '{_ps_quote(target_exe)}'; "
-        f"$sc.WorkingDirectory = '{_ps_quote(target_exe.parent)}'; "
-        f"$sc.IconLocation = '{_ps_quote(icon_path)},0'; "
-        f"$sc.Description = '{_ps_quote(desc)}'; "
+        "$sc = $ws.CreateShortcut($env:OMNIDL_SC_PATH); "
+        "$sc.TargetPath = $env:OMNIDL_SC_TARGET; "
+        "$sc.WorkingDirectory = $env:OMNIDL_SC_WORKDIR; "
+        "$sc.IconLocation = ($env:OMNIDL_SC_ICON + ',0'); "
+        "$sc.Description = $env:OMNIDL_SC_DESC; "
         "$sc.Save()"
     )
+    env = {
+        **os.environ,
+        "OMNIDL_SC_PATH": str(shortcut_path),
+        "OMNIDL_SC_TARGET": str(target_exe),
+        "OMNIDL_SC_WORKDIR": str(target_exe.parent),
+        "OMNIDL_SC_ICON": str(icon_path),
+        "OMNIDL_SC_DESC": str(desc),
+    }
     subprocess.run(
-        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script],
+        [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-EncodedCommand",
+            _encode_ps_command(ps_script),
+        ],
+        env=env,
         check=True,
     )
 
 
 def _get_windows_special_folder(name: str) -> Path:
+    ps = (
+        "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
+        f"[Environment]::GetFolderPath('{_ps_quote(name)}')"
+    )
     out = subprocess.check_output(
-        ["powershell", "-NoProfile", "-Command", f"[Environment]::GetFolderPath('{name}')"],
+        ["powershell", "-NoProfile", "-EncodedCommand", _encode_ps_command(ps)],
         text=True,
+        encoding="utf-8",
     ).strip()
     return Path(out)
 
 
+def _escape_batch_var_value(value: str) -> str:
+    """Escape percent signs so batch `set "VAR=..."` never expands `%VAR%` inside paths."""
+    return value.replace("%", "%%")
+
+
 def _write_uninstaller_script(install_dir: Path, start_lnk: Path, desktop_lnk: Path) -> Path:
     script_path = install_dir / "uninstall_omnidl.cmd"
+    safe_install = _escape_batch_var_value(str(install_dir))
+    safe_start = _escape_batch_var_value(str(start_lnk))
+    safe_desktop = _escape_batch_var_value(str(desktop_lnk))
     content = (
         "@echo off\r\n"
+        "setlocal EnableExtensions\r\n"
         "chcp 65001 >nul\r\n"
+        f'set "OMNIDL_DIR={safe_install}"\r\n'
+        f'set "OMNIDL_START={safe_start}"\r\n'
+        f'set "OMNIDL_DESKTOP={safe_desktop}"\r\n'
         "echo Uninstalling OmniDL...\r\n"
-        f'if exist "{start_lnk}" del /f /q "{start_lnk}"\r\n'
-        f'if exist "{desktop_lnk}" del /f /q "{desktop_lnk}"\r\n'
+        'if exist "%OMNIDL_START%" del /f /q "%OMNIDL_START%"\r\n'
+        'if exist "%OMNIDL_DESKTOP%" del /f /q "%OMNIDL_DESKTOP%"\r\n'
         'reg delete "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\OmniDL" /f >nul 2>&1\r\n'
         'reg delete "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\OmniDL.exe" /f >nul 2>&1\r\n'
         "echo Removed shortcuts and Windows app registration.\r\n"
-        f'start "" /min cmd /c "timeout /t 2 /nobreak >nul & rmdir /s /q ""{install_dir}"""\r\n'
+        'cd /d "%TEMP%"\r\n'
+        'start "" /min cmd /c "timeout /t 2 /nobreak >nul & rmdir /s /q "%OMNIDL_DIR%""\r\n'
         "exit /b 0\r\n"
     )
-    script_path.write_text(content, encoding="utf-8")
+    with script_path.open("w", encoding="utf-8", newline="") as fh:
+        fh.write(content)
     return script_path
 
 

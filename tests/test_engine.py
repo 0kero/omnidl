@@ -461,7 +461,8 @@ def test_engine_organize_by_platform_and_auto_delete_cookies(
         )
     )
     assert res.success is True
-    assert seen_out_dirs[-1] == tmp_path / "downloads" / "YouTube"
+    assert res.output_files[0].parent == tmp_path / "downloads" / "YouTube"
+    assert seen_out_dirs[-1].parent == tmp_path / "downloads" / "YouTube"
     assert not cookies_file.exists()
 
 

@@ -278,7 +278,7 @@ def test_updater_https_size_cap_ejs_ranges_and_setup_preference(
     _FakeOpener.body = json.dumps(
         {
             "tag_name": "v3.3.0",
-            "html_url": "https://github.com/0kero/omnidl/releases/tag/v3.3.0",
+            "html_url": "https://example.com/releases/tag/v3.3.0",
             "name": "OmniDL v3.3.0",
             "assets": [
                 {
@@ -662,7 +662,8 @@ def test_spotify_pipeline_archive_skip_size_estimator_and_subtitles(
     assert pl_aud_est.bytes_estimate is not None and "FLAC" in pl_aud_est.detail
 
     # 3. subtitle_service: cookies, proxy, impersonate, skipped langs, and exception fallback
-    assert is_subtitle_error("HTTP Error 429: Too Many Requests") is True
+    assert is_subtitle_error("HTTP Error 429: Too Many Requests") is False
+    assert is_subtitle_error("HTTP Error 429: Too Many Requests (timedtext)") is True
     assert is_subtitle_error("generic failure") is False
 
     seen_probe_opts: dict[str, Any] = {}

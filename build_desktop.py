@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import os
 import shutil
 import subprocess
@@ -23,16 +24,45 @@ def _ensure_icons() -> Path:
     return ico_path
 
 
+_MIN_REAL_FFMPEG_BYTES = 1_000_000  # Real static ffmpeg/ffprobe binaries are >10 MB; shims are ~5-50 KB
+_SHIM_PATH_MARKERS = ("chocolatey\\bin", "scoop\\shims", "windowsapps")
+
+
+def _is_shim_binary(path: Path | None) -> bool:
+    """Detect Chocolatey/Scoop/WindowsApps shim stubs that break when copied standalone."""
+    if path is None or not path.is_file():
+        return True
+    norm = str(path).lower().replace("/", "\\")
+    if any(marker in norm for marker in _SHIM_PATH_MARKERS):
+        return True
+    try:
+        return path.stat().st_size < _MIN_REAL_FFMPEG_BYTES
+    except OSError:
+        return True
+
+
 def _ensure_ffmpeg_binaries() -> tuple[Path, Path | None]:
     sys.path.insert(0, str(SRC))
     from omnidl.ffmpeg_resolver import resolve_ffmpeg
 
     info = resolve_ffmpeg(auto_fetch=True)
-    if not info.available or info.ffmpeg_path is None:
-        raise RuntimeError(
-            "FFmpeg could not be resolved. Run 'python -m omnidl doctor --bootstrap-ffmpeg' first."
-        )
-    return info.ffmpeg_path, info.ffprobe_path
+    if (
+        info.available
+        and info.ffmpeg_path is not None
+        and not _is_shim_binary(info.ffmpeg_path)
+        and (info.ffprobe_path is None or not _is_shim_binary(info.ffprobe_path))
+    ):
+        return info.ffmpeg_path, info.ffprobe_path
+
+    # System PATH contained a package-manager shim (e.g. Chocolatey/Scoop); fetch real static binaries
+    from static_ffmpeg import run as static_run  # type: ignore[import-untyped]
+
+    ffmpeg_str, ffprobe_str = static_run.get_or_fetch_platform_executables_else_raise()
+    ff_path = Path(ffmpeg_str)
+    fp_path = Path(ffprobe_str) if ffprobe_str else None
+    if _is_shim_binary(ff_path):
+        raise RuntimeError(f"Resolved FFmpeg binary appears to be an invalid shim: {ff_path}")
+    return ff_path, fp_path
 
 
 def _run_pyinstaller(ico_path: Path) -> Path:
@@ -97,6 +127,24 @@ def _run_pyinstaller(ico_path: Path) -> Path:
         "--exclude-module",
         "customtkinter",
         "--exclude-module",
+        "webview.platforms.cocoa",
+        "--exclude-module",
+        "webview.platforms.gtk",
+        "--exclude-module",
+        "webview.platforms.qt",
+        "--exclude-module",
+        "webview.platforms.android",
+        "--exclude-module",
+        "rich",
+        "--exclude-module",
+        "pygments",
+        "--exclude-module",
+        "unittest",
+        "--exclude-module",
+        "pydoc",
+        "--exclude-module",
+        "doctest",
+        "--exclude-module",
         "matplotlib",
         "--exclude-module",
         "numpy",
@@ -158,9 +206,31 @@ def _bundle_deno() -> Path | None:
         return None
 
 
+def _bundle_licenses() -> None:
+    """Copy LICENSE, THIRD_PARTY_LICENSES.txt, and licenses/ into dist/OmniDL for full GPL compliance."""
+    for fname in ("LICENSE", "THIRD_PARTY_LICENSES.txt"):
+        src = ROOT / fname
+        if src.is_file():
+            shutil.copy2(src, DIST_APP / fname)
+    licenses_src = ROOT / "licenses"
+    if licenses_src.is_dir():
+        licenses_dst = DIST_APP / "licenses"
+        licenses_dst.mkdir(parents=True, exist_ok=True)
+        for lic_file in licenses_src.iterdir():
+            if lic_file.is_file():
+                shutil.copy2(lic_file, licenses_dst / lic_file.name)
+
+
 def _ps_quote(value: Path | str) -> str:
-    """Escape single quotes for safe PowerShell single-quoted string literals."""
-    return str(value).replace("'", "''")
+    """Escape single quotes (ASCII & Unicode smart quotes) for safe PowerShell literals."""
+    s = str(value)
+    for ch in ("'", "\u2018", "\u2019", "\u201a", "\u201b"):
+        s = s.replace(ch, ch + ch)
+    return s
+
+
+def _encode_ps_command(script: str) -> str:
+    return base64.b64encode(script.encode("utf-16le")).decode("ascii")
 
 
 def _create_windows_shortcut(
@@ -173,15 +243,31 @@ def _create_windows_shortcut(
     shortcut_path.parent.mkdir(parents=True, exist_ok=True)
     ps_script = (
         "$ws = New-Object -ComObject WScript.Shell; "
-        f"$sc = $ws.CreateShortcut('{_ps_quote(shortcut_path)}'); "
-        f"$sc.TargetPath = '{_ps_quote(target_exe)}'; "
-        f"$sc.WorkingDirectory = '{_ps_quote(target_exe.parent)}'; "
-        f"$sc.IconLocation = '{_ps_quote(icon_path)},0'; "
-        f"$sc.Description = '{_ps_quote(description)}'; "
+        "$sc = $ws.CreateShortcut($env:OMNIDL_SC_PATH); "
+        "$sc.TargetPath = $env:OMNIDL_SC_TARGET; "
+        "$sc.WorkingDirectory = $env:OMNIDL_SC_WORKDIR; "
+        "$sc.IconLocation = ($env:OMNIDL_SC_ICON + ',0'); "
+        "$sc.Description = $env:OMNIDL_SC_DESC; "
         "$sc.Save()"
     )
+    env = {
+        **os.environ,
+        "OMNIDL_SC_PATH": str(shortcut_path),
+        "OMNIDL_SC_TARGET": str(target_exe),
+        "OMNIDL_SC_WORKDIR": str(target_exe.parent),
+        "OMNIDL_SC_ICON": str(icon_path),
+        "OMNIDL_SC_DESC": str(description),
+    }
     subprocess.run(
-        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script],
+        [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-EncodedCommand",
+            _encode_ps_command(ps_script),
+        ],
+        env=env,
         check=True,
     )
     print(f"Created shortcut -> {shortcut_path}")
@@ -287,6 +373,7 @@ def main() -> int:
     _bundle_ffmpeg(ffmpeg_path, ffprobe_path)
     if not args.skip_deno:
         _bundle_deno()
+    _bundle_licenses()
 
     if args.install:
         sys.path.insert(0, str(SRC))

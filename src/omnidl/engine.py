@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import shutil
@@ -11,6 +12,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from .errors import (
     DownloadCancelledError,
@@ -24,6 +26,7 @@ from .format_selector import SubtitlePlan
 from .gallery_engine import download_gallery, has_gallery_dl_extractor, probe_gallery
 from .history import HistoryStore
 from .instagram_public import is_instagram_story_url
+from .js_runtime import resolve_and_expose_js_runtime
 from .media_processor import (
     convert_to_audio,
     ensure_whatsapp_compatible_mp4,
@@ -67,6 +70,7 @@ from .spotify_resolver import (
     fetch_spotify_metadata,
     is_spotify_url,
 )
+from .staging import cleanup_staging_dir, commit_staged_file, create_staging_dir
 from .updater import activate_engine_overlay
 from .url_utils import detect_platform, is_image_first_url, normalize_url, sanitize_filename
 from .ytdlp_runner import run_ytdlp_download
@@ -93,7 +97,8 @@ def preflight_storage_check(
             original_error=exc,
         ) from exc
     finally:
-        probe_file.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            probe_file.unlink(missing_ok=True)
 
     try:
         usage = shutil.disk_usage(target)
@@ -161,9 +166,13 @@ class DownloadEngine:
             info = resolve_ffmpeg(override, auto_fetch=False)
             ensure_ffmpeg_on_path(info)
             return info
-        if self._cached_ffmpeg is None or (auto_fetch and not self._cached_ffmpeg.available):
-            should_fetch = self._auto_fetch_ffmpeg if auto_fetch is None else auto_fetch
-            self._cached_ffmpeg = resolve_ffmpeg(self._custom_ffmpeg, auto_fetch=should_fetch)
+        should_fetch = self._auto_fetch_ffmpeg if auto_fetch is None else auto_fetch
+        if self._cached_ffmpeg is None or (should_fetch and not self._cached_ffmpeg.available):
+            resolved = resolve_ffmpeg(self._custom_ffmpeg, auto_fetch=should_fetch)
+            if resolved.available or should_fetch:
+                self._cached_ffmpeg = resolved
+            else:
+                return resolved
         ensure_ffmpeg_on_path(self._cached_ffmpeg)
         return self._cached_ffmpeg
 
@@ -213,12 +222,13 @@ class DownloadEngine:
             emit=_emit,
             cancel_event=cancel_event,
         )
-        # Only permanently delete cookies.txt after a genuinely successful download (never on fail/cancel)
+        # Only permanently delete cookies.txt after a 100% successful download (never on fail/partial/cancel)
         if (
             request.auto_delete_cookies_file
             and request.cookies_file is not None
             and res.success
             and not res.skipped
+            and not res.failed_items
         ):
             _cleanup_cookies_file(request.cookies_file)
         return res
@@ -275,10 +285,12 @@ class DownloadEngine:
             return res
 
         # Dedicated Universal Image / Gallery / Instagram Stories pipeline
-        if (
+        is_explicit_gallery = (
             effective_request.mode == DownloadMode.IMAGE
             or is_instagram_story_url(url)
-            or (effective_request.mode != DownloadMode.AUDIO and is_image_first_url(url))
+        )
+        if is_explicit_gallery or (
+            effective_request.mode != DownloadMode.AUDIO and is_image_first_url(url)
         ):
             emit(ProgressEvent(status="probing", message=f"Fetching media from {platform}..."))
             ffmpeg_info = self.get_ffmpeg_info(effective_request.ffmpeg_location)
@@ -289,7 +301,9 @@ class DownloadEngine:
                 cancel_event=cancel_event,
                 started=started,
             )
-            return _finish(gal_res)
+            # For image-first sites (Pinterest/Imgur) requested in VIDEO mode, fall through to yt-dlp if gallery fails
+            if is_explicit_gallery or gal_res.success or gal_res.error_category == "cancelled":
+                return _finish(gal_res)
 
         try:
             yt_dlp = self._import_ytdlp()
@@ -389,16 +403,21 @@ class DownloadEngine:
                     )
                 primary_error = retry_out
 
-        # Tier-2a fallback: Universal gallery-dl engine (handles Instagram albums/stories/private posts,
-        # Reddit galleries, X photos, TikTok slideshows, Pinterest, etc. when yt-dlp finds no video)
+        # Tier-2a fallback: Universal gallery-dl engine ONLY for supported gallery platforms
+        # (Instagram albums/stories/private posts, Reddit galleries, X photos, TikTok slideshows, etc.)
+        # Never fall back to generic webpage og:image scraping when a VIDEO download fails!
+        non_recoverable_categories = (
+            "disk_full",
+            "permission_denied",
+            "drm_protected",
+            "geo_restricted",
+            "rate_limited",
+        )
         if (
             effective_request.allow_fallback_extractor
             and effective_request.mode != DownloadMode.AUDIO
-            and (
-                has_gallery_dl_extractor(url)
-                or primary_error.category
-                in ("unavailable", "unsupported_site", "download_failed", "auth_required")
-            )
+            and primary_error.category not in non_recoverable_categories
+            and has_gallery_dl_extractor(url)
         ):
             emit(
                 ProgressEvent(
@@ -492,6 +511,7 @@ class DownloadEngine:
                 and template_request.cookies_file is not None
                 and summary.failed == 0
                 and summary.succeeded > 0
+                and not any(r.failed_items for r in summary.results)
                 and not (cancel_event is not None and cancel_event.is_set())
             ):
                 _cleanup_cookies_file(template_request.cookies_file)
@@ -500,6 +520,8 @@ class DownloadEngine:
 
     def _import_ytdlp(self) -> Any:
         activate_engine_overlay()
+        with contextlib.suppress(Exception):
+            resolve_and_expose_js_runtime()
         try:
             import yt_dlp
 
@@ -562,6 +584,7 @@ class DownloadEngine:
         if not fb.candidates:
             return None
 
+        page_origin = (urlparse(url).scheme.lower(), (urlparse(url).hostname or "").lower())
         for candidate in fb.candidates[:3]:
             if cancel_event is not None and cancel_event.is_set():
                 return self._failure_result(
@@ -571,7 +594,19 @@ class DownloadEngine:
                     started,
                     DownloadCancelledError("Download cancelled by user."),
                 )
-            sub_req = replace(request, url=candidate, allow_fallback_extractor=False)
+            cand_origin = (
+                urlparse(candidate).scheme.lower(),
+                (urlparse(candidate).hostname or "").lower(),
+            )
+            same_origin = cand_origin == page_origin
+            sub_req = replace(
+                request,
+                url=candidate,
+                allow_fallback_extractor=False,
+                # Never forward user cookies to third-party origins extracted from arbitrary webpages
+                cookies_file=request.cookies_file if same_origin else None,
+                cookies_from_browser=request.cookies_from_browser if same_origin else None,
+            )
             out = self._run_ytdlp_download(
                 yt_dlp=yt_dlp,
                 url=candidate,
@@ -589,25 +624,27 @@ class DownloadEngine:
                 out.extractor_used = "omnidl-fallback+yt-dlp"
                 return out
 
+        out_dir = Path(request.output_dir).expanduser()
         for candidate in fb.candidates[:2]:
+            staging_dir = create_staging_dir(out_dir)
             try:
                 saved = download_direct_stream(
                     candidate,
-                    Path(request.output_dir).expanduser(),
+                    staging_dir,
                     fb.title,
                     referer=url,
                     proxy=request.proxy,
-                    overwrite=request.overwrite,
+                    overwrite=True,
                     on_progress=on_progress,
                     cancel_event=cancel_event,
                 )
-                final_file = saved
+                final_staged = saved
                 if (
                     request.mode == DownloadMode.AUDIO
                     and ffmpeg_info.available
                     and ffmpeg_info.ffmpeg_path
                 ):
-                    final_file = self._convert_to_audio(
+                    final_staged = self._convert_to_audio(
                         saved,
                         ffmpeg_info.ffmpeg_path,
                         request.audio_format,
@@ -620,7 +657,7 @@ class DownloadEngine:
                     and ffmpeg_info.available
                     and ffmpeg_info.ffmpeg_path
                 ):
-                    final_file = self._ensure_whatsapp_compatible_mp4(
+                    final_staged = self._ensure_whatsapp_compatible_mp4(
                         saved,
                         ffmpeg_info.ffmpeg_path,
                         ffmpeg_info.ffprobe_path,
@@ -629,6 +666,12 @@ class DownloadEngine:
                             ProgressEvent(status="postprocessing", percent=100.0, message=msg)
                         ),
                     )
+                final_file = commit_staged_file(
+                    final_staged,
+                    out_dir,
+                    staging_root=staging_dir,
+                    overwrite=request.overwrite,
+                )
                 on_progress(
                     ProgressEvent(
                         status="finished",
@@ -651,6 +694,8 @@ class DownloadEngine:
                 return self._failure_result(url, request, platform, started, exc)
             except Exception:
                 continue
+            finally:
+                cleanup_staging_dir(staging_dir)
 
         return None
 

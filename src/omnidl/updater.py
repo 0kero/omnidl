@@ -26,12 +26,17 @@ from .web_image_fallback import build_ssl_opener
 
 WEEK_SECONDS = 7 * 24 * 60 * 60
 MAX_WHEEL_BYTES = 50 * 1024 * 1024  # 50 MiB safety cap per PyPI wheel
+MAX_EXTRACTED_WHEEL_BYTES = 250 * 1024 * 1024  # 250 MiB uncompressed zip-bomb cap
 PYPI_URL_TEMPLATE = "https://pypi.org/pypi/{package}/json"
 PYPI_VERSION_URL_TEMPLATE = "https://pypi.org/pypi/{package}/{version}/json"
 GITHUB_REPO = "0kero/omnidl"
 GITHUB_LATEST_RELEASE_URL = "https://api.github.com/repos/{repo}/releases/latest"
 UPDATER_USER_AGENT = f"OmniDL-Updater/{__version__}"
 OVERLAY_PACKAGES = ("yt-dlp", "yt-dlp-ejs", "gallery-dl")
+_PYPI_HOSTS = ("pypi.org",)
+_WHEEL_HOSTS = ("files.pythonhosted.org",)
+_GITHUB_API_HOSTS = ("api.github.com",)
+_ALLOWED_WHEEL_TOP_LEVEL = frozenset({"yt_dlp", "yt_dlp_ejs", "gallery_dl"})
 
 
 def get_data_dir() -> Path:
@@ -64,11 +69,38 @@ def _save_manifest(data: dict[str, Any]) -> None:
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
+def _get_bundled_dist_version(dist_name: str, overlay_str: str) -> str | None:
+    """Read the bundled package version ignoring the overlay directory on sys.path."""
+    search_paths = [p for p in sys.path if p != overlay_str]
+    try:
+        for dist in importlib.metadata.distributions(path=search_paths):
+            name = (dist.metadata.get("Name") or "").lower().replace("_", "-")
+            if name == dist_name.lower().replace("_", "-"):
+                return str(dist.version)
+    except Exception:
+        pass
+    return None
+
+
+def _overlay_is_stale(overlay: Path) -> bool:
+    """Return True if the overlay's yt-dlp is strictly older than the app's bundled yt-dlp."""
+    manifest = _load_manifest()
+    overlay_ytdlp = manifest.get("yt_dlp_version")
+    if not overlay_ytdlp or not (overlay / "yt_dlp").is_dir():
+        return False
+    bundled_ytdlp = _get_bundled_dist_version("yt-dlp", str(overlay))
+    return bool(bundled_ytdlp and is_newer_version(bundled_ytdlp, str(overlay_ytdlp)))
+
+
 def activate_engine_overlay() -> bool:
-    """Prepend the engine_updates overlay directory to sys.path before yt_dlp/gallery_dl import."""
+    """Prepend the engine_updates overlay directory to sys.path unless bundled engine is newer."""
     overlay = get_overlay_dir()
+    overlay_str = str(overlay)
     if (overlay / "yt_dlp").is_dir() or (overlay / "gallery_dl").is_dir():
-        overlay_str = str(overlay)
+        if _overlay_is_stale(overlay):
+            while overlay_str in sys.path:
+                sys.path.remove(overlay_str)
+            return False
         if overlay_str not in sys.path:
             sys.path.insert(0, overlay_str)
         elif sys.path[0] != overlay_str:
@@ -79,10 +111,10 @@ def activate_engine_overlay() -> bool:
 
 
 def get_active_ytdlp_version() -> str:
-    """Return the version of the currently active yt-dlp (overlay if installed, else bundled)."""
-    activate_engine_overlay()
+    """Return the version of the currently active yt-dlp (overlay if installed & current, else bundled)."""
+    overlay_active = activate_engine_overlay()
     manifest = _load_manifest()
-    if (get_overlay_dir() / "yt_dlp").is_dir() and manifest.get("yt_dlp_version"):
+    if overlay_active and (get_overlay_dir() / "yt_dlp").is_dir() and manifest.get("yt_dlp_version"):
         return str(manifest["yt_dlp_version"])
     try:
         import yt_dlp.version as ytdlp_ver  # type: ignore[import-untyped]
@@ -99,10 +131,10 @@ def get_active_ytdlp_version() -> str:
 
 
 def get_active_gallery_dl_version() -> str:
-    """Return the version of the currently active gallery-dl (overlay if installed, else bundled)."""
-    activate_engine_overlay()
+    """Return the version of the currently active gallery-dl (overlay if installed & current, else bundled)."""
+    overlay_active = activate_engine_overlay()
     manifest = _load_manifest()
-    if (get_overlay_dir() / "gallery_dl").is_dir() and manifest.get("gallery_dl_version"):
+    if overlay_active and (get_overlay_dir() / "gallery_dl").is_dir() and manifest.get("gallery_dl_version"):
         return str(manifest["gallery_dl_version"])
     try:
         import gallery_dl.version as gdl_ver  # type: ignore[import-untyped]
@@ -120,6 +152,8 @@ def get_active_gallery_dl_version() -> str:
 
 def is_using_overlay() -> bool:
     overlay = get_overlay_dir()
+    if _overlay_is_stale(overlay):
+        return False
     return (overlay / "yt_dlp").is_dir() or (overlay / "gallery_dl").is_dir()
 
 
@@ -186,8 +220,20 @@ def is_newer_version(latest: str, current: str) -> bool:
     return latest.strip() != current.strip()
 
 
-def _fetch_json(url: str, *, timeout: float = 12.0) -> dict[str, Any]:
-    opener = build_ssl_opener()
+def _build_updater_opener(allowed_hosts: tuple[str, ...] | None = None) -> Any:
+    try:
+        return build_ssl_opener(https_only=True, allowed_hosts=allowed_hosts)
+    except TypeError:
+        return build_ssl_opener()
+
+
+def _fetch_json(
+    url: str,
+    *,
+    timeout: float = 12.0,
+    allowed_hosts: tuple[str, ...] | None = None,
+) -> dict[str, Any]:
+    opener = _build_updater_opener(allowed_hosts=allowed_hosts)
     req = urllib.request.Request(
         url,
         headers={
@@ -259,18 +305,23 @@ def _resolve_ejs_wheel(
     """Fetch the exact yt-dlp-ejs wheel version required by yt-dlp (never blindly mismatched)."""
     if spec_str:
         spec_set = SpecifierSet(spec_str)
-        # Fast path: exact pin such as '==0.9.0'
+        # Fast path: exact pin such as '==0.9.0' (exclude wildcard pins like '==0.3.*')
         exact_pins = [s.version for s in spec_set if s.operator in ("==", "===")]
-        if len(exact_pins) == 1 and len(list(spec_set)) == 1:
+        if len(exact_pins) == 1 and len(list(spec_set)) == 1 and "*" not in exact_pins[0]:
             pinned_ver = exact_pins[0]
             pinned_payload = _fetch_json(
                 PYPI_VERSION_URL_TEMPLATE.format(package="yt-dlp-ejs", version=pinned_ver),
                 timeout=timeout,
+                allowed_hosts=_PYPI_HOSTS,
             )
             return _select_pure_python_wheel("yt-dlp-ejs", pinned_payload)
 
-        # Range specifier (e.g. '>=0.8.0,<0.10.0'): pick highest matching non-yanked release
-        ejs_payload = _fetch_json(PYPI_URL_TEMPLATE.format(package="yt-dlp-ejs"), timeout=timeout)
+        # Range specifier (e.g. '>=0.8.0,<0.10.0' or '==0.3.*'): pick highest matching non-yanked release
+        ejs_payload = _fetch_json(
+            PYPI_URL_TEMPLATE.format(package="yt-dlp-ejs"),
+            timeout=timeout,
+            allowed_hosts=_PYPI_HOSTS,
+        )
         releases = ejs_payload.get("releases") or {}
         matching: list[tuple[Version, str, list[Any]]] = []
         if isinstance(releases, dict):
@@ -288,7 +339,11 @@ def _resolve_ejs_wheel(
         return None
 
     # No pin declared: fall back to latest pure-Python wheel
-    ejs_payload = _fetch_json(PYPI_URL_TEMPLATE.format(package="yt-dlp-ejs"), timeout=timeout)
+    ejs_payload = _fetch_json(
+        PYPI_URL_TEMPLATE.format(package="yt-dlp-ejs"),
+        timeout=timeout,
+        allowed_hosts=_PYPI_HOSTS,
+    )
     return _select_pure_python_wheel("yt-dlp-ejs", ejs_payload)
 
 
@@ -296,7 +351,11 @@ def check_for_updates(*, timeout: float = 12.0) -> UpdateCheckResult:
     """Query PyPI for the latest yt-dlp and its exact compatible yt-dlp-ejs wheel release."""
     current = get_active_ytdlp_version()
     try:
-        main_payload = _fetch_json(PYPI_URL_TEMPLATE.format(package="yt-dlp"), timeout=timeout)
+        main_payload = _fetch_json(
+            PYPI_URL_TEMPLATE.format(package="yt-dlp"),
+            timeout=timeout,
+            allowed_hosts=_PYPI_HOSTS,
+        )
         main_wheel = _select_pure_python_wheel("yt-dlp", main_payload)
         if main_wheel is None:
             return UpdateCheckResult(
@@ -320,7 +379,11 @@ def check_for_updates(*, timeout: float = 12.0) -> UpdateCheckResult:
         gdl_latest = gdl_current
         gdl_available = False
         try:
-            gdl_payload = _fetch_json(PYPI_URL_TEMPLATE.format(package="gallery-dl"), timeout=timeout)
+            gdl_payload = _fetch_json(
+                PYPI_URL_TEMPLATE.format(package="gallery-dl"),
+                timeout=timeout,
+                allowed_hosts=_PYPI_HOSTS,
+            )
             gdl_wheel = _select_pure_python_wheel("gallery-dl", gdl_payload)
             if gdl_wheel is not None:
                 artifacts.append(gdl_wheel)
@@ -356,9 +419,16 @@ def _download_and_verify_wheel(
     timeout: float = 45.0,
     max_bytes: int = MAX_WHEEL_BYTES,
 ) -> None:
-    if not artifact.url.lower().startswith("https://"):
+    from urllib.parse import urlparse
+
+    parsed = urlparse(artifact.url)
+    if parsed.scheme.lower() != "https":
         raise ValueError(f"Refusing to download wheel from non-HTTPS URL: {artifact.url}")
-    opener = build_ssl_opener()
+    host = (parsed.hostname or "").lower()
+    if host not in _WHEEL_HOSTS and not any(host.endswith(f".{h}") for h in _WHEEL_HOSTS):
+        raise ValueError(f"Refusing to download wheel from untrusted host '{host}'.")
+
+    opener = _build_updater_opener(allowed_hosts=_WHEEL_HOSTS)
     req = urllib.request.Request(artifact.url, headers={"User-Agent": UPDATER_USER_AGENT})
     tmp_file = dest_file.with_suffix(dest_file.suffix + ".part")
     hasher = hashlib.sha256()
@@ -387,15 +457,53 @@ def _download_and_verify_wheel(
         tmp_file.unlink(missing_ok=True)
 
 
-def _safe_extract_wheel(wheel_path: Path, target_dir: Path) -> None:
-    """Safely extract wheel contents into target_dir while blocking zip-slip paths."""
+def _is_allowed_wheel_top_level(top_name: str) -> bool:
+    if top_name in _ALLOWED_WHEEL_TOP_LEVEL:
+        return True
+    if top_name.endswith((".dist-info", ".data")):
+        base = top_name.rsplit(".", 1)[0].lower()
+        return any(base.startswith(prefix) for prefix in ("yt_dlp", "gallery_dl"))
+    return False
+
+
+def _safe_extract_wheel(
+    wheel_path: Path,
+    target_dir: Path,
+    *,
+    max_extracted_bytes: int = MAX_EXTRACTED_WHEEL_BYTES,
+) -> None:
+    """Safely extract wheel contents blocking zip-slip, zip-bombs, and stdlib/app shadowing."""
+    target_dir.mkdir(parents=True, exist_ok=True)
     resolved_root = target_dir.resolve()
+    total_extracted = 0
     with zipfile.ZipFile(wheel_path, "r") as zf:
         for member in zf.infolist():
             member_path = (target_dir / member.filename).resolve()
             if not member_path.is_relative_to(resolved_root):
                 raise ValueError(f"Unsafe path in wheel archive: {member.filename}")
-        zf.extractall(target_dir)
+            rel_parts = member_path.relative_to(resolved_root).parts
+            if not rel_parts:
+                continue
+            top = rel_parts[0]
+            if not _is_allowed_wheel_top_level(top):
+                raise ValueError(
+                    f"Blocked disallowed top-level entry '{top}' in wheel archive: {member.filename}"
+                )
+            if member.is_dir():
+                member_path.mkdir(parents=True, exist_ok=True)
+                continue
+            member_path.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(member, "r") as src, member_path.open("wb") as dst:
+                while True:
+                    chunk = src.read(64 * 1024)
+                    if not chunk:
+                        break
+                    total_extracted += len(chunk)
+                    if max_extracted_bytes > 0 and total_extracted > max_extracted_bytes:
+                        raise ValueError(
+                            f"Wheel archive exceeds maximum extracted size ({max_extracted_bytes} bytes)."
+                        )
+                    dst.write(chunk)
 
 
 def _evict_ytdlp_modules() -> None:
@@ -469,7 +577,19 @@ def install_update(
         if not (staging_dir / "yt_dlp").is_dir():
             raise RuntimeError("Extracted wheel did not contain yt_dlp package.")
 
+        # Preserve any previously updated overlay packages (gallery_dl / yt_dlp_ejs) if omitted due to transient PyPI errors
+        prev_manifest = _load_manifest()
         pkg_versions = {a.package: a.version for a in check.artifacts}
+        for pkg_key, dir_name in (("yt-dlp-ejs", "yt_dlp_ejs"), ("gallery-dl", "gallery_dl")):
+            if not (staging_dir / dir_name).is_dir() and (overlay_dir / dir_name).is_dir():
+                shutil.copytree(overlay_dir / dir_name, staging_dir / dir_name)
+                if pkg_key not in pkg_versions:
+                    prev_pkgs = prev_manifest.get("packages") or {}
+                    if isinstance(prev_pkgs, dict) and prev_pkgs.get(pkg_key):
+                        pkg_versions[pkg_key] = str(prev_pkgs[pkg_key])
+                    elif pkg_key == "gallery-dl" and prev_manifest.get("gallery_dl_version"):
+                        pkg_versions[pkg_key] = str(prev_manifest["gallery_dl_version"])
+
         manifest = {
             "yt_dlp_version": check.latest_version,
             "gallery_dl_version": pkg_versions.get("gallery-dl"),
@@ -497,7 +617,8 @@ def install_update(
             if backup_dir.exists() and not overlay_dir.exists():
                 _rename_with_retry(backup_dir, overlay_dir)
             raise
-        finally:
+        else:
+            # Only remove backup_dir after the new overlay swap has succeeded cleanly
             if backup_dir.exists():
                 shutil.rmtree(backup_dir, ignore_errors=True)
 
@@ -567,7 +688,10 @@ def check_for_app_update(
     clean_current = current_version.strip().lstrip("vV")
     url = GITHUB_LATEST_RELEASE_URL.format(repo=repo)
     try:
-        payload = _fetch_json(url, timeout=timeout)
+        try:
+            payload = _fetch_json(url, timeout=timeout, allowed_hosts=_GITHUB_API_HOSTS)
+        except TypeError:
+            payload = _fetch_json(url, timeout=timeout)
         tag = str(payload.get("tag_name") or "").strip()
         latest = tag.lstrip("vV")
         if not latest:

@@ -418,7 +418,7 @@ def test_cli_subcommands_doctor_update_history_inspect_batch_download_gui(
             assert self.next_result is not None
             return self.next_result
 
-        def download_batch(self, urls, template_req, on_item_complete=None) -> BatchSummary:
+        def download_batch(self, urls, template_req, on_item_complete=None, cancel_event=None) -> BatchSummary:
             results = [
                 DownloadResult(
                     success=True, url=urls[0], mode=template_req.mode, title="Item 1"

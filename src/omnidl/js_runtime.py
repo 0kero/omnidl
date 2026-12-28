@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import sys
@@ -10,11 +11,28 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from .ffmpeg_resolver import _PATH_LOCK
 from .web_image_fallback import build_ssl_opener
 
+DENO_PINNED_VERSION = "2.9.10"
+DENO_WIN64_EXE_SHA256 = "428008ea031e5de664a50d321e1f628bde45d6d40d333e861868b1af412340b2"
+MAX_DENO_ZIP_BYTES = 120 * 1024 * 1024  # 120 MiB cap for official Deno archive
+MAX_DENO_EXE_BYTES = 200 * 1024 * 1024  # 200 MiB uncompressed cap
 DENO_WIN64_ZIP_URL = (
-    "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip"
+    f"https://github.com/denoland/deno/releases/download/v{DENO_PINNED_VERSION}/"
+    "deno-x86_64-pc-windows-msvc.zip"
 )
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(128 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest().lower()
 
 
 @dataclass(frozen=True)
@@ -67,12 +85,13 @@ def ensure_js_runtime_on_path(info: JSRuntimeInfo) -> None:
     if not info.available or info.path is None:
         return
     rt_dir = str(info.path.parent)
-    current = os.environ.get("PATH", "")
-    parts = [p for p in current.split(os.pathsep) if p]
-    norm = os.path.normcase(rt_dir)
-    if not parts or os.path.normcase(parts[0]) != norm:
-        filtered = [p for p in parts if os.path.normcase(p) != norm]
-        os.environ["PATH"] = os.pathsep.join([rt_dir, *filtered])
+    with _PATH_LOCK:
+        current = os.environ.get("PATH", "")
+        parts = [p for p in current.split(os.pathsep) if p]
+        norm = os.path.normcase(rt_dir)
+        if not parts or os.path.normcase(parts[0]) != norm:
+            filtered = [p for p in parts if os.path.normcase(p) != norm]
+            os.environ["PATH"] = os.pathsep.join([rt_dir, *filtered])
 
 
 def resolve_and_expose_js_runtime() -> JSRuntimeInfo:
@@ -81,28 +100,47 @@ def resolve_and_expose_js_runtime() -> JSRuntimeInfo:
     return info
 
 
-def download_windows_deno_binary(cache_dir: Path, *, timeout: float = 90.0) -> Path:
-    """Download official Windows x64 deno.exe into cache_dir for PyInstaller bundling."""
+def download_windows_deno_binary(
+    cache_dir: Path,
+    *,
+    timeout: float = 90.0,
+    expected_sha256: str | None = DENO_WIN64_EXE_SHA256,
+) -> Path:
+    """Download pinned Windows x64 deno.exe with HTTPS-only + SHA-256 verification."""
     cache_dir.mkdir(parents=True, exist_ok=True)
     cached_exe = cache_dir / "deno.exe"
     if cached_exe.is_file() and cached_exe.stat().st_size > 1_000_000:
-        return cached_exe
+        if not expected_sha256 or _sha256_file(cached_exe) == expected_sha256.lower():
+            return cached_exe
+        cached_exe.unlink(missing_ok=True)
 
     from . import __version__
 
     zip_path = cache_dir / "deno-win64.zip"
     tmp_exe = cache_dir / "deno.exe.part"
-    opener = build_ssl_opener()
+    try:
+        opener = build_ssl_opener(
+            https_only=True,
+            allowed_hosts=("github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"),
+        )
+    except TypeError:
+        opener = build_ssl_opener()
     req = urllib.request.Request(
         DENO_WIN64_ZIP_URL,
         headers={"User-Agent": f"OmniDL-Builder/{__version__}"},
     )
     try:
+        written = 0
         with opener.open(req, timeout=timeout) as resp, zip_path.open("wb") as fh:
             while True:
                 chunk = resp.read(128 * 1024)
                 if not chunk:
                     break
+                written += len(chunk)
+                if written > MAX_DENO_ZIP_BYTES:
+                    raise ValueError(
+                        f"Deno archive exceeds maximum allowed size ({MAX_DENO_ZIP_BYTES} bytes)."
+                    )
                 fh.write(chunk)
 
         with zipfile.ZipFile(zip_path, "r") as zf:
@@ -112,8 +150,26 @@ def download_windows_deno_binary(cache_dir: Path, *, timeout: float = 90.0) -> P
             )
             if target_member is None:
                 raise RuntimeError("Downloaded Deno archive did not contain deno.exe.")
+            if target_member.file_size > MAX_DENO_EXE_BYTES:
+                raise ValueError("Extracted deno.exe exceeds maximum allowed size.")
+            hasher = hashlib.sha256()
+            extracted_bytes = 0
             with zf.open(target_member, "r") as src, tmp_exe.open("wb") as dst:
-                shutil.copyfileobj(src, dst)
+                while True:
+                    chunk = src.read(128 * 1024)
+                    if not chunk:
+                        break
+                    extracted_bytes += len(chunk)
+                    if extracted_bytes > MAX_DENO_EXE_BYTES:
+                        raise ValueError("Extracted deno.exe exceeds maximum allowed size.")
+                    hasher.update(chunk)
+                    dst.write(chunk)
+            if expected_sha256:
+                actual = hasher.hexdigest().lower()
+                if actual != expected_sha256.lower():
+                    raise ValueError(
+                        f"SHA-256 mismatch for deno.exe (expected {expected_sha256[:12]}..., got {actual[:12]}...)."
+                    )
             tmp_exe.replace(cached_exe)
         return cached_exe
     finally:

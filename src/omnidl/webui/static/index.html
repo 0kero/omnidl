@@ -3,7 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OmniDL v3.5.0</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https: http: data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'none'; object-src 'none'; base-uri 'self'; form-action 'none';" />
+  <title>OmniDL v3.6.0</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -21,7 +22,7 @@
           </div>
           <div class="brand-text">
             <div class="brand-name">OmniDL</div>
-            <div class="brand-ver" id="brandVersion">v3.5.0</div>
+            <div class="brand-ver" id="brandVersion">v3.6.0</div>
           </div>
           <button type="button" id="themeToggleBtn" class="icon-btn" title="Toggle Dark / Light Theme" aria-label="Toggle theme">
             <svg id="themeIconSun" class="hidden" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -129,7 +130,7 @@
         <!-- Rich Thumbnail Preview Card (revealed smoothly on Inspect) -->
         <div id="previewCard" class="card preview-card hidden">
           <div class="thumb-wrap">
-            <img id="previewThumbImg" class="thumb-img hidden" alt="Media thumbnail" />
+            <img id="previewThumbImg" class="thumb-img hidden" alt="Media thumbnail" referrerpolicy="no-referrer" />
             <div id="previewThumbFallback" class="thumb-fallback">
               <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
             </div>
@@ -237,6 +238,9 @@
                 <option value="edge">Cookies: Edge</option>
                 <option value="chrome">Cookies: Chrome</option>
                 <option value="brave">Cookies: Brave</option>
+                <option value="opera">Cookies: Opera</option>
+                <option value="vivaldi">Cookies: Vivaldi</option>
+                <option value="chromium">Cookies: Chromium</option>
               </select>
               <button type="button" id="togglePlaylistBtn" class="chip-toggle">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" x2="21" y1="6" y2="6"/><line x1="8" x2="21" y1="12" y2="12"/><line x1="8" x2="21" y1="18" y2="18"/><line x1="3" x2="3.01" y1="6" y2="6"/><line x1="3" x2="3.01" y1="12" y2="12"/><line x1="3" x2="3.01" y1="18" y2="18"/></svg>
@@ -253,6 +257,9 @@
           <div id="videoSubsBar" class="subs-smart-bar hidden">
             <div class="subs-smart-head">
               <span id="videoSubsStatus" class="small muted">Subtitles on this video:</span>
+              <select id="videoAutoSubAddSelect" class="compact-select hidden" aria-label="Add auto-translated subtitle language">
+                <option value="">+ Auto-Translate...</option>
+              </select>
             </div>
             <div id="videoSubsChips" class="subs-chip-list"></div>
           </div>
@@ -680,7 +687,10 @@
 
         <div id="updateBanner" class="card update-banner hidden">
           <div id="updateBannerText"></div>
-          <button type="button" id="updateBannerLinkBtn" class="btn primary small-btn hidden">Open Release</button>
+          <div class="btn-group">
+            <button type="button" id="updateInstallBtn" class="btn primary small-btn hidden">Install Engine Update</button>
+            <button type="button" id="updateBannerLinkBtn" class="btn secondary small-btn hidden">Open Release</button>
+          </div>
         </div>
 
         <div id="diagnosticsGrid" class="diag-grid"></div>

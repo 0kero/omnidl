@@ -8,6 +8,7 @@ import platform
 import sys
 from dataclasses import dataclass, field
 
+from .config import load_config
 from .ffmpeg_resolver import resolve_ffmpeg
 from .js_runtime import resolve_js_runtime
 
@@ -35,7 +36,22 @@ def _pkg_version(import_name: str, dist_name: str | None = None) -> str | None:
     try:
         return importlib.metadata.version(dist_name or import_name)
     except Exception:
+        try:
+            mod = importlib.import_module(import_name)
+            ver = getattr(mod, "__version__", None) or getattr(mod, "version_string", None)
+            if isinstance(ver, str) and ver.strip():
+                return ver.strip()
+        except Exception:
+            pass
         return "installed"
+
+
+def _fmt_ver(ver: str | None) -> str:
+    if not ver:
+        return "Not installed"
+    if ver.lower() == "installed":
+        return "Installed"
+    return f"v{ver}"
 
 
 def run_doctor(*, auto_fetch_ffmpeg: bool = False) -> DoctorReport:
@@ -58,7 +74,7 @@ def run_doctor(*, auto_fetch_ffmpeg: bool = False) -> DoctorReport:
         CheckItem(
             name="yt-dlp (1,800+ video/audio sites)",
             status="ok" if ytdlp_ver else "missing",
-            detail=f"v{ytdlp_ver}" if ytdlp_ver else "Not installed",
+            detail=_fmt_ver(ytdlp_ver),
             fix_hint=None if ytdlp_ver else 'pip install -U "yt-dlp[default]"',
         )
     )
@@ -69,7 +85,7 @@ def run_doctor(*, auto_fetch_ffmpeg: bool = False) -> DoctorReport:
         CheckItem(
             name="gallery-dl (300+ image & gallery sites)",
             status="ok" if gdl_ver else "warn",
-            detail=f"v{gdl_ver}" if gdl_ver else "Not installed (Image mode falls back to direct/OpenGraph only)",
+            detail=_fmt_ver(gdl_ver) if gdl_ver else "Not installed (Image mode falls back to direct/OpenGraph only)",
             fix_hint=None if gdl_ver else 'pip install -U "gallery-dl>=1.28.0"',
         )
     )
@@ -80,13 +96,18 @@ def run_doctor(*, auto_fetch_ffmpeg: bool = False) -> DoctorReport:
         CheckItem(
             name="Pillow (Image format conversion)",
             status="ok" if pil_ver else "warn",
-            detail=f"v{pil_ver}" if pil_ver else "Not installed (Image mode keeps original format only)",
+            detail=_fmt_ver(pil_ver) if pil_ver else "Not installed (Image mode keeps original format only)",
             fix_hint=None if pil_ver else "pip install Pillow",
         )
     )
 
     # 5. FFmpeg / FFprobe
-    ff = resolve_ffmpeg(auto_fetch=auto_fetch_ffmpeg)
+    cfg_ffmpeg = load_config().ffmpeg_location
+    ff = (
+        resolve_ffmpeg(cfg_ffmpeg, auto_fetch=auto_fetch_ffmpeg)
+        if cfg_ffmpeg
+        else resolve_ffmpeg(auto_fetch=auto_fetch_ffmpeg)
+    )
     if ff.available:
         probe_note = " + ffprobe" if ff.has_ffprobe else " (ffprobe missing)"
         checks.append(
@@ -139,7 +160,7 @@ def run_doctor(*, auto_fetch_ffmpeg: bool = False) -> DoctorReport:
         CheckItem(
             name="curl_cffi (TLS impersonation)",
             status="ok" if cffi_ver else "warn",
-            detail=f"v{cffi_ver}" if cffi_ver else "Not installed (optional, improves anti-bot site coverage)",
+            detail=_fmt_ver(cffi_ver) if cffi_ver else "Not installed (optional, improves anti-bot site coverage)",
             fix_hint=None if cffi_ver else "pip install curl-cffi",
         )
     )
@@ -150,21 +171,22 @@ def run_doctor(*, auto_fetch_ffmpeg: bool = False) -> DoctorReport:
         CheckItem(
             name="mutagen (Audio tags & cover art)",
             status="ok" if mutagen_ver else "warn",
-            detail=f"v{mutagen_ver}" if mutagen_ver else "Not installed (optional)",
+            detail=_fmt_ver(mutagen_ver) if mutagen_ver else "Not installed (optional)",
             fix_hint=None if mutagen_ver else "pip install mutagen",
         )
     )
 
-    # 9. Rich (Terminal UI)
-    rich_ver = _pkg_version("rich")
-    checks.append(
-        CheckItem(
-            name="rich (Terminal UI)",
-            status="ok" if rich_ver else "warn",
-            detail=f"v{rich_ver}" if rich_ver else "Not installed (using plain text fallback)",
-            fix_hint=None if rich_ver else "pip install rich",
+    # 9. Rich (Terminal UI — CLI only; intentionally excluded from frozen Desktop GUI bundle)
+    if not getattr(sys, "frozen", False):
+        rich_ver = _pkg_version("rich")
+        checks.append(
+            CheckItem(
+                name="rich (Terminal UI)",
+                status="ok" if rich_ver else "missing",
+                detail=_fmt_ver(rich_ver) if rich_ver else "Not installed (required by CLI)",
+                fix_hint=None if rich_ver else "pip install rich",
+            )
         )
-    )
 
     # 10. pywebview (Modern Desktop GUI)
     wv_ver = _pkg_version("webview", "pywebview")
@@ -172,7 +194,7 @@ def run_doctor(*, auto_fetch_ffmpeg: bool = False) -> DoctorReport:
         CheckItem(
             name="pywebview (Modern Desktop GUI)",
             status="ok" if wv_ver else "warn",
-            detail=f"v{wv_ver}" if wv_ver else "Not installed (CLI works; install for 'omnidl gui')",
+            detail=_fmt_ver(wv_ver) if wv_ver else "Not installed (CLI works; install for 'omnidl gui')",
             fix_hint=None if wv_ver else "pip install pywebview",
         )
     )

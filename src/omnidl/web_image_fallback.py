@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 import mimetypes
 import os
-import ssl
 import threading
 import urllib.request
 from collections.abc import Callable
@@ -13,11 +12,13 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
-import certifi
 from bs4 import BeautifulSoup
 
 from .errors import DownloadCancelledError
+from .http_client import _SafeRedirectHandler as _HttpOnlyRedirectHandler  # noqa: F401
+from .http_client import build_safe_opener
 from .models import ImageFormat
+from .staging import unique_destination_path
 from .url_utils import IMAGE_EXTENSIONS, detect_platform, is_direct_image_url, sanitize_filename
 
 _LOGGER = logging.getLogger("omnidl.web_image")
@@ -41,46 +42,24 @@ _IMAGE_MIME_TO_EXT: dict[str, str] = {
 }
 
 
-class _HttpOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Allow redirects only to http:// or https:// destinations."""
-
-    def redirect_request(
-        self,
-        req: urllib.request.Request,
-        fp: Any,
-        code: int,
-        msg: str,
-        headers: Any,
-        newurl: str,
-    ) -> urllib.request.Request | None:
-        scheme = urlparse(newurl).scheme.lower()
-        if scheme not in ("http", "https"):
-            raise ValueError(f"Blocked redirect to unsupported URL scheme: {scheme or 'unknown'}")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
-def build_ssl_opener(proxy: str | None = None) -> urllib.request.OpenerDirector:
-    """Build a certifi-verified urllib opener restricted to HTTP(S) redirects."""
-    handlers: list[Any] = [
-        _HttpOnlyRedirectHandler(),
-        urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=certifi.where())),
-    ]
-    if proxy:
-        handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
-    return urllib.request.build_opener(*handlers)
+def build_ssl_opener(
+    proxy: str | None = None,
+    *,
+    https_only: bool = False,
+    allow_private: bool = False,
+    allowed_hosts: tuple[str, ...] | None = None,
+) -> urllib.request.OpenerDirector:
+    """Build a certifi-verified HTTP(S)-only opener blocking file://, ftp://, data://, and SSRF."""
+    return build_safe_opener(
+        proxy=proxy,
+        https_only=https_only,
+        allow_private=allow_private,
+        allowed_hosts=allowed_hosts,
+    )
 
 
 def _unique_non_clobbering_path(path: Path) -> Path:
-    if not path.exists():
-        return path
-    stem = path.stem
-    ext = path.suffix
-    counter = 2
-    while True:
-        cand = path.with_name(f"{stem} ({counter:02d}){ext}")
-        if not cand.exists():
-            return cand
-        counter += 1
+    return unique_destination_path(path, overwrite=False)
 
 
 def convert_image_file(
@@ -88,8 +67,9 @@ def convert_image_file(
     target_format: ImageFormat,
     *,
     overwrite: bool = True,
+    delete_source: bool = True,
 ) -> Path:
-    """Atomically convert an image to JPG/PNG/WEBP via Pillow (no-op for ORIGINAL or videos)."""
+    """Atomically convert an image to JPG/PNG/WEBP via Pillow (preserves EXIF orientation & animation)."""
     if target_format == ImageFormat.ORIGINAL or not path.is_file():
         return path
 
@@ -103,7 +83,7 @@ def convert_image_file(
 
     tmp_path: Path | None = None
     try:
-        from PIL import Image
+        from PIL import Image, ImageOps
 
         dest_path = path.with_suffix(target_ext)
         if dest_path == path:
@@ -113,6 +93,15 @@ def convert_image_file(
 
         tmp_path = dest_path.with_name(f".{dest_path.name}.conv.tmp")
         with Image.open(path) as img:
+            # Never destroy animated GIF/WebP frames when converting to a static format
+            if (
+                getattr(img, "is_animated", False)
+                and getattr(img, "n_frames", 1) > 1
+                and target_format != ImageFormat.WEBP
+            ):
+                return path
+
+            img = ImageOps.exif_transpose(img)
             save_kwargs: dict[str, Any] = {}
             out_img = img
             if target_format == ImageFormat.JPG:
@@ -131,12 +120,15 @@ def convert_image_file(
             else:
                 pil_fmt = "WEBP"
                 save_kwargs = {"quality": 92, "method": 4}
+                if getattr(img, "is_animated", False):
+                    save_kwargs["save_all"] = True
 
             out_img.save(tmp_path, format=pil_fmt, **save_kwargs)
 
         if tmp_path.is_file() and tmp_path.stat().st_size > 0:
             os.replace(tmp_path, dest_path)
-            path.unlink(missing_ok=True)
+            if delete_source:
+                path.unlink(missing_ok=True)
             return dest_path
         tmp_path.unlink(missing_ok=True)
     except Exception as exc:
@@ -149,13 +141,18 @@ def convert_image_file(
 
 
 def snapshot_existing_files(root: Path) -> set[str]:
-    """Capture normalized paths of files already present in root before a download starts."""
+    """Capture normalized paths of files already present in root (resilient to per-dir OSError)."""
     if not root.is_dir():
         return set()
-    try:
-        return {os.path.normcase(str(p.resolve())) for p in root.rglob("*") if p.is_file()}
-    except OSError:
-        return set()
+    found: set[str] = set()
+    for dirpath, _dirnames, filenames in os.walk(root, onerror=lambda _err: None):
+        for fname in filenames:
+            try:
+                p = Path(dirpath) / fname
+                found.add(os.path.normcase(str(p.resolve())))
+            except OSError:
+                continue
+    return found
 
 
 def cleanup_new_files(paths: list[Path], existing_snapshot: set[str]) -> None:
@@ -301,12 +298,17 @@ def download_single_direct_image(
     dest_dir.mkdir(parents=True, exist_ok=True)
     with opener.open(req, timeout=25.0) as resp:
         ct = str(resp.headers.get("Content-Type") or "")
+        ct_main = ct.split(";", 1)[0].strip().lower()
+        if ct_main.startswith(("text/", "application/json", "application/xml")):
+            raise ValueError(f"Server returned non-image content ({ct_main}) instead of an image.")
         ext = guess_image_ext(resp.geturl() or img_url, ct)
-        out_path = dest_dir / f"{sanitize_filename(stem, max_length=120)}{ext}"
-        if out_path.exists() and not overwrite:
-            # Never mutate or delete a pre-existing user file when overwrite=False
-            return out_path
+        out_path = unique_destination_path(
+            dest_dir / f"{sanitize_filename(stem, max_length=120)}{ext}",
+            overwrite=overwrite,
+        )
 
+        cl_hdr = resp.headers.get("Content-Length")
+        expected_bytes = int(cl_hdr) if cl_hdr and cl_hdr.strip().isdigit() else None
         tmp_path = out_path.with_suffix(f"{ext}.part")
         written = 0
         try:
@@ -323,6 +325,12 @@ def download_single_direct_image(
                             f"Direct image exceeds maximum allowed size ({max_bytes} bytes)."
                         )
                     fh.write(chunk)
+            if written == 0:
+                raise ValueError("Server returned an empty image file (0 bytes).")
+            if expected_bytes is not None and written < expected_bytes:
+                raise ValueError(
+                    f"Incomplete image download ({written} of {expected_bytes} bytes received)."
+                )
             tmp_path.replace(out_path)
         except Exception:
             tmp_path.unlink(missing_ok=True)

@@ -16,10 +16,11 @@ from ..js_runtime import resolve_and_expose_js_runtime
 from ..logging_setup import configure_logging
 from ..service import OmniDLService
 from .bridge import WebUIBridge, apply_windows_titlebar_theme, apply_windows_window_icon
-from .helpers import DARK_CAPTION_COLORS, LIGHT_CAPTION_COLORS
+from .helpers import DARK_CAPTION_COLORS, LIGHT_CAPTION_COLORS, focus_existing_window
 
 _LOGGER = logging.getLogger("omnidl.webui.app")
 _WIN_MUTEX_HANDLE: object = None
+_ERROR_ALREADY_EXISTS = 183
 
 
 def _resolve_webui_static_dir() -> Path:
@@ -48,7 +49,10 @@ def _resolve_icon_path() -> Path:
         exe_cand = Path(sys.executable).resolve().parent / "_internal" / "assets" / "omnidl.ico"
         if exe_cand.is_file():
             return exe_cand
-    return Path(__file__).resolve().parents[3] / "assets" / "omnidl.ico"
+    repo_ico = Path(__file__).resolve().parents[3] / "assets" / "omnidl.ico"
+    if repo_ico.is_file():
+        return repo_ico
+    return Path(__file__).resolve().parent / "static" / "omnidl.ico"
 
 
 def launch_modern_gui() -> None:
@@ -62,8 +66,11 @@ def launch_modern_gui() -> None:
             "pywebview is required for the OmniDL Desktop GUI. Install it with: pip install pywebview"
         ) from exc
 
+    title = f"OmniDL v{__version__} — Universal Media Downloader"
     global _WIN_MUTEX_HANDLE
     if sys.platform == "win32":
+        from ctypes import wintypes
+
         with contextlib.suppress(Exception):
             ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
         with contextlib.suppress(Exception):
@@ -71,10 +78,17 @@ def launch_modern_gui() -> None:
         with contextlib.suppress(Exception):
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("OmniDL.Desktop.App.3")
         with contextlib.suppress(Exception):
-            # Named mutex lets Inno Setup (AppMutex) detect a running instance cleanly on upgrade
-            _WIN_MUTEX_HANDLE = ctypes.windll.kernel32.CreateMutexW(
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+            k32.CreateMutexW.restype = wintypes.HANDLE
+            # Named mutex enforces true single-instance & lets Inno Setup (AppMutex) detect running app
+            _WIN_MUTEX_HANDLE = k32.CreateMutexW(
                 None, False, "OmniDL_SingleInstance_Mutex_v3"
             )
+            if ctypes.get_last_error() == _ERROR_ALREADY_EXISTS:
+                _LOGGER.info("Another OmniDL instance is already running; focusing existing window.")
+                focus_existing_window(title)
+                return
 
     cfg = load_config()
     resolve_and_expose_ffmpeg(cfg.ffmpeg_location, auto_fetch=False)
@@ -85,7 +99,6 @@ def launch_modern_gui() -> None:
     if not index_html.is_file():
         raise FileNotFoundError(f"OmniDL WebUI assets missing: {index_html}")
 
-    title = f"OmniDL v{__version__} — Universal Media Downloader"
     service = OmniDLService(app_version=__version__, auto_fetch_ffmpeg=True)
     bridge = WebUIBridge(service, window_title=title)
 
@@ -119,8 +132,18 @@ def launch_modern_gui() -> None:
     def _on_closing() -> bool:
         if bridge.has_active_work():
             if sys.platform == "win32":
+                from ctypes import wintypes
+
+                u32 = ctypes.windll.user32
+                u32.MessageBoxW.argtypes = [
+                    wintypes.HWND,
+                    wintypes.LPCWSTR,
+                    wintypes.LPCWSTR,
+                    wintypes.UINT,
+                ]
+                u32.MessageBoxW.restype = ctypes.c_int
                 # MB_YESNO (0x04) | MB_ICONWARNING (0x30) -> IDYES = 6
-                choice = ctypes.windll.user32.MessageBoxW(
+                choice = u32.MessageBoxW(
                     0,
                     "A download is currently running.\n\n"
                     "Stop the active download, clean up partial files, and exit OmniDL?",
@@ -130,7 +153,9 @@ def launch_modern_gui() -> None:
                 if choice != 6:
                     return False
             bridge.shutdown_active_work()
-            time.sleep(0.35)
+            deadline = time.monotonic() + 1.8
+            while time.monotonic() < deadline and bridge.has_active_work():
+                time.sleep(0.05)
         return True
 
     window.events.shown += _on_shown
@@ -149,3 +174,11 @@ def launch_modern_gui() -> None:
         # Older pywebview versions do not accept icon= on Windows
         start_kwargs.pop("icon", None)
         webview.start(**start_kwargs)  # type: ignore[arg-type]
+    except Exception as exc:
+        if sys.platform == "win32" and "webview2" in str(exc).lower():
+            raise RuntimeError(
+                "Microsoft Edge WebView2 Runtime is required to run OmniDL Desktop.\n"
+                "Install it from https://developer.microsoft.com/en-us/microsoft-edge/webview2/ "
+                "and relaunch OmniDL."
+            ) from exc
+        raise

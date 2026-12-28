@@ -23,6 +23,9 @@ _CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 def _sanitize_csv_cell(value: object) -> str:
     """Prevent spreadsheet formula injection (CSV injection) in Excel/LibreOffice."""
     text = "" if value is None else str(value)
+    stripped = text.lstrip(" \t\r\n")
+    if stripped and stripped[0] in _CSV_FORMULA_PREFIXES:
+        return f"'{text}"
     if text and text[0] in _CSV_FORMULA_PREFIXES:
         return f"'{text}"
     return text
@@ -81,19 +84,28 @@ class HistoryStore:
         self._init_schema()
 
     @contextlib.contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
+    def _connect(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0, isolation_level=None)
         try:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA busy_timeout = 10000")
-            with conn:
+            if write:
+                conn.execute("BEGIN IMMEDIATE")
+            try:
                 yield conn
+                if write:
+                    conn.execute("COMMIT")
+            except Exception:
+                if write and conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
         finally:
             conn.close()
 
     def _init_schema(self) -> None:
         with self._lock, self._connect() as conn:
             conn.execute("PRAGMA journal_mode = WAL")
+        with self._lock, self._connect(write=True) as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS downloads (
@@ -131,7 +143,7 @@ class HistoryStore:
         fmt_summary = _summarize_format(request, result)
         title = result.title or result.url
 
-        with self._lock, self._connect() as conn:
+        with self._lock, self._connect(write=True) as conn:
             cur = conn.execute(
                 """
                 INSERT INTO downloads (
@@ -160,7 +172,7 @@ class HistoryStore:
     def list_entries(
         self,
         *,
-        limit: int = 100,
+        limit: int | None = 100,
         search: str | None = None,
         status: str | None = None,
     ) -> list[HistoryEntry]:
@@ -183,8 +195,11 @@ class HistoryStore:
             params.append(status.strip())
 
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        sql = f"SELECT * FROM downloads {where} ORDER BY id DESC LIMIT ?"
-        params.append(max(1, limit))
+        if limit is None:
+            sql = f"SELECT * FROM downloads {where} ORDER BY id DESC"
+        else:
+            sql = f"SELECT * FROM downloads {where} ORDER BY id DESC LIMIT ?"
+            params.append(max(1, limit))
 
         with self._lock, self._connect() as conn:
             rows = conn.execute(sql, params).fetchall()
@@ -217,12 +232,12 @@ class HistoryStore:
         return entries
 
     def delete_entry(self, entry_id: int) -> bool:
-        with self._lock, self._connect() as conn:
+        with self._lock, self._connect(write=True) as conn:
             cur = conn.execute("DELETE FROM downloads WHERE id = ?", (entry_id,))
             return bool(cur.rowcount and cur.rowcount > 0)
 
     def clear(self) -> int:
-        with self._lock, self._connect() as conn:
+        with self._lock, self._connect(write=True) as conn:
             cur = conn.execute("DELETE FROM downloads")
             return int(cur.rowcount or 0)
 
@@ -231,7 +246,7 @@ class HistoryStore:
             row = conn.execute("SELECT COUNT(*) FROM downloads").fetchone()
             return int(row[0]) if row else 0
 
-    def export_entries(self, dest_path: Path, *, fmt: str = "json", limit: int = 10000) -> int:
+    def export_entries(self, dest_path: Path, *, fmt: str = "json", limit: int | None = None) -> int:
         """Atomically export recorded history entries to a JSON or CSV file."""
         normalized_fmt = fmt.strip().lower()
         if normalized_fmt not in ("json", "csv"):
@@ -243,6 +258,7 @@ class HistoryStore:
             prefix=".history_export_", suffix=f".{normalized_fmt}.tmp", dir=str(dest_path.parent)
         )
         tmp_path = Path(tmp_name)
+        fd_closed = False
 
         try:
             if normalized_fmt == "json":
@@ -264,6 +280,7 @@ class HistoryStore:
                     }
                     for e in entries
                 ]
+                fd_closed = True
                 with os.fdopen(fd, "w", encoding="utf-8") as fh:
                     fh.write(json.dumps(payload, indent=2, ensure_ascii=False))
             else:
@@ -282,6 +299,7 @@ class HistoryStore:
                     "file_paths",
                     "error_message",
                 ]
+                fd_closed = True
                 with os.fdopen(fd, "w", newline="", encoding="utf-8-sig") as fh:
                     writer = csv.DictWriter(fh, fieldnames=fieldnames)
                     writer.writeheader()
@@ -306,5 +324,8 @@ class HistoryStore:
             tmp_path.replace(dest_path)
             return len(entries)
         except Exception:
+            if not fd_closed:
+                with contextlib.suppress(OSError):
+                    os.close(fd)
             tmp_path.unlink(missing_ok=True)
             raise

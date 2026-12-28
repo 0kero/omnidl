@@ -17,6 +17,7 @@ from .url_utils import (
     detect_platform,
     is_image_first_url,
     normalize_url,
+    parse_browser_cookie_spec,
     to_canonical_playlist_url,
 )
 
@@ -282,7 +283,9 @@ def probe_media(
         "logger": logger,
     }
     if cookies_from_browser:
-        opts["cookiesfrombrowser"] = (cookies_from_browser.strip().lower(),)
+        spec = parse_browser_cookie_spec(cookies_from_browser)
+        if spec:
+            opts["cookiesfrombrowser"] = spec
     elif cookies_file:
         opts["cookiefile"] = str(Path(cookies_file).expanduser())
     if proxy:

@@ -23,7 +23,7 @@ from omnidl.errors import (
     ("raw", "expected_cls"),
     [
         ("ERROR: This video is DRM protected (Widevine)", DRMProtectedError),
-        ("Could not copy Chrome cookie database. See https://github.com/yt-dlp/yt-dlp/issues/7271", AuthenticationRequiredError),
+        ("Could not copy Chrome cookie database. See https://example.com/docs/cookies", AuthenticationRequiredError),
         ("Sign in to confirm you're not a bot", AuthenticationRequiredError),
         ("HTTP Error 403: Forbidden", AuthenticationRequiredError),
         ("This video is age-restricted and only available on YouTube", AuthenticationRequiredError),

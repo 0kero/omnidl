@@ -808,7 +808,7 @@ def test_phase2_web_image_fallback_safety_and_login_wall_guard(
     # 2. _HttpOnlyRedirectHandler blocks ftp:// redirects
     handler = _HttpOnlyRedirectHandler()
     req = urllib.request.Request("https://example.com/pic")
-    with pytest.raises(ValueError, match="unsupported URL scheme"):
+    with pytest.raises(ValueError, match="unsupported scheme"):
         handler.redirect_request(req, None, 302, "Found", {}, "ftp://example.com/secret")
 
     # 3. extract_web_page_images blocks Instagram login-wall redirects & filters small/svg <img> tags
@@ -874,7 +874,7 @@ def test_phase2_web_image_fallback_safety_and_login_wall_guard(
     assert t_art == "Article Photos"
     assert imgs_art == ["https://example.com/gallery/hero_full.webp"]
 
-    # 4. download_single_direct_image preserves existing file untouched when overwrite=False
+    # 4. download_single_direct_image preserves existing file untouched & saves non-clobbering copy when overwrite=False
     keep_png = tmp_path / "existing_shot.png"
     keep_png.write_bytes(b"do-not-mutate")
     saved = download_single_direct_image(
@@ -884,10 +884,10 @@ def test_phase2_web_image_fallback_safety_and_login_wall_guard(
         overwrite=False,
         image_format=ImageFormat.JPG,
         opener_factory=_opener_for(
-            _FakeResp(b"ignored", "image/png", "https://example.com/existing_shot.png")
+            _FakeResp(b"new-img-bytes", "image/png", "https://example.com/existing_shot.png")
         ),
     )
-    assert saved == keep_png
+    assert saved.name == "existing_shot (02).png"
     assert keep_png.read_bytes() == b"do-not-mutate"
 
     # 5. download_single_direct_image enforces max_bytes and removes .part file

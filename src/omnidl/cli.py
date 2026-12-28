@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from rich.console import Console
+from rich.markup import escape as _esc
 from rich.panel import Panel
 from rich.progress import (
     BarColumn,
@@ -25,12 +26,20 @@ from rich.prompt import Confirm, Prompt
 from rich.table import Table
 
 from . import __version__
-from .config import UserConfig, get_config_path, load_config, reset_config, save_config
+from .config import (
+    UserConfig,
+    get_config_path,
+    load_config,
+    proxy_has_credentials,
+    reset_config,
+    save_config,
+)
 from .doctor import run_doctor
 from .engine import DownloadEngine
 from .errors import OmniDLError
 from .format_selector import normalize_subtitle_langs, parse_rate_limit
 from .history import HistoryStore
+from .logging_setup import configure_logging, redact_sensitive_text
 from .models import (
     AudioFormat,
     ClipRange,
@@ -54,7 +63,26 @@ from .url_utils import detect_platform, has_playlist_context, load_urls_from_fil
 KNOWN_SUBCOMMANDS = frozenset(
     {"download", "inspect", "batch", "gui", "doctor", "config", "update", "history"}
 )
-BROWSERS = ("chrome", "edge", "firefox", "brave", "opera", "safari", "vivaldi")
+BROWSERS = ("chrome", "edge", "firefox", "brave", "opera", "safari", "vivaldi", "chromium")
+
+
+def _parse_browser_arg(value: str) -> str:
+    raw = str(value or "").strip()
+    if ":" in raw:
+        browser, prof = raw.split(":", 1)
+        b_low = browser.strip().lower()
+        p_clean = prof.strip()
+        if b_low not in BROWSERS:
+            raise argparse.ArgumentTypeError(
+                f"Invalid browser '{browser}'. Choose from: {', '.join(BROWSERS)} (optional :Profile)."
+            )
+        return f"{b_low}:{p_clean}" if p_clean else b_low
+    b_low = raw.lower()
+    if b_low not in BROWSERS:
+        raise argparse.ArgumentTypeError(
+            f"Invalid browser '{value}'. Choose from: {', '.join(BROWSERS)} (optional :Profile)."
+        )
+    return b_low
 
 _CONSOLE: Console | None = None
 
@@ -221,9 +249,10 @@ def _add_common_download_flags(parser: argparse.ArgumentParser, cfg: UserConfig)
     net_group = parser.add_argument_group("Auth, Network & Engine")
     net_group.add_argument(
         "--cookies-from-browser",
-        choices=BROWSERS,
+        type=_parse_browser_arg,
         default=cfg.cookies_from_browser,
-        help="Import cookies from a local browser for login/age-gated/private content.",
+        metavar="BROWSER[:PROFILE]",
+        help="Import cookies from a local browser (e.g. firefox, chrome, edge:Profile 1).",
     )
     net_group.add_argument(
         "--cookies",
@@ -296,7 +325,12 @@ def build_parser(cfg: UserConfig | None = None) -> argparse.ArgumentParser:
     insp_parser = subparsers.add_parser("inspect", help="Inspect a URL without downloading.")
     insp_parser.add_argument("url", help="Video or webpage URL.")
     insp_parser.add_argument("--playlist", action="store_true", help="Inspect full playlist entries.")
-    insp_parser.add_argument("--cookies-from-browser", choices=BROWSERS, default=cfg.cookies_from_browser)
+    insp_parser.add_argument(
+        "--cookies-from-browser",
+        type=_parse_browser_arg,
+        default=cfg.cookies_from_browser,
+        metavar="BROWSER[:PROFILE]",
+    )
     insp_parser.add_argument("--cookies", type=Path, default=None)
     insp_parser.add_argument("--proxy", default=cfg.default_proxy)
 
@@ -354,16 +388,14 @@ def build_parser(cfg: UserConfig | None = None) -> argparse.ArgumentParser:
 
 
 def _preprocess_argv(argv: Sequence[str]) -> list[str]:
-    """Allow `omnidl <url> [flags]` shorthand without typing `download`."""
+    """Allow `omnidl <url> [flags]` and `omnidl [flags] <url>` shorthand without typing `download`."""
     args = list(argv)
     if not args:
         return args
     first = args[0]
     if first in KNOWN_SUBCOMMANDS or first in ("-h", "--help", "-V", "--version"):
         return args
-    if not first.startswith("-"):
-        return ["download", *args]
-    return args
+    return ["download", *args]
 
 
 def _request_from_args(args: argparse.Namespace, cfg: UserConfig, url: str = "") -> DownloadRequest:
@@ -432,9 +464,9 @@ def _request_from_args(args: argparse.Namespace, cfg: UserConfig, url: str = "")
 
 def _render_media_info(info: MediaInfo) -> None:
     lines = [
-        f"[bold cyan]Title:[/bold cyan] {info.title}",
-        f"[bold cyan]Platform:[/bold cyan] {info.platform}  ([dim]{info.extractor}[/dim])",
-        f"[bold cyan]Uploader:[/bold cyan] {info.uploader or 'Unknown'}",
+        f"[bold cyan]Title:[/bold cyan] {_esc(info.title)}",
+        f"[bold cyan]Platform:[/bold cyan] {_esc(info.platform)}  ([dim]{_esc(info.extractor)}[/dim])",
+        f"[bold cyan]Uploader:[/bold cyan] {_esc(info.uploader or 'Unknown')}",
         f"[bold cyan]Duration:[/bold cyan] {'LIVE' if info.is_live else _format_duration(info.duration_seconds)}",
     ]
     if info.is_playlist:
@@ -504,23 +536,23 @@ def _render_media_info(info: MediaInfo) -> None:
 def _render_result(result: DownloadResult) -> None:
     if result.success:
         if result.skipped:
-            _get_console().print(f"[yellow]Skipped (already in archive):[/yellow] {result.url}")
+            _get_console().print(f"[yellow]Skipped (already in archive):[/yellow] {_esc(result.url)}")
             return
-        files_text = "\n".join(f"  • {p}" for p in result.output_files) or "  (Saved to output folder)"
+        files_text = "\n".join(f"  • {_esc(str(p))}" for p in result.output_files) or "  (Saved to output folder)"
         if result.warning_message:
             missing_lines = ""
             if result.failed_items:
                 missing_lines = "\n[bold yellow]Missing Items:[/bold yellow]\n" + "\n".join(
-                    f"  - {item}" for item in result.failed_items[:15]
+                    f"  - {_esc(item)}" for item in result.failed_items[:15]
                 )
                 if len(result.failed_items) > 15:
                     missing_lines += f"\n  ... and {len(result.failed_items) - 15} more"
             _get_console().print(
                 Panel(
-                    f"[bold yellow]Partial Download Complete[/bold yellow] ({result.elapsed_seconds:.1f}s via {result.extractor_used})\n"
-                    f"[bold]Title:[/bold] {result.title or 'Media'}\n"
-                    f"[bold]Platform:[/bold] {result.platform}  |  [bold]Mode:[/bold] {result.mode.value}\n"
-                    f"[bold yellow]Notice:[/bold yellow] {result.warning_message}"
+                    f"[bold yellow]Partial Download Complete[/bold yellow] ({result.elapsed_seconds:.1f}s via {_esc(result.extractor_used)})\n"
+                    f"[bold]Title:[/bold] {_esc(result.title or 'Media')}\n"
+                    f"[bold]Platform:[/bold] {_esc(result.platform)}  |  [bold]Mode:[/bold] {result.mode.value}\n"
+                    f"[bold yellow]Notice:[/bold yellow] {_esc(result.warning_message)}"
                     f"{missing_lines}\n"
                     f"[bold]Saved Files:[/bold]\n{files_text}",
                     border_style="yellow",
@@ -529,18 +561,18 @@ def _render_result(result: DownloadResult) -> None:
             return
         _get_console().print(
             Panel(
-                f"[bold green]Download Complete[/bold green] ({result.elapsed_seconds:.1f}s via {result.extractor_used})\n"
-                f"[bold]Title:[/bold] {result.title or 'Media'}\n"
-                f"[bold]Platform:[/bold] {result.platform}  |  [bold]Mode:[/bold] {result.mode.value}\n"
+                f"[bold green]Download Complete[/bold green] ({result.elapsed_seconds:.1f}s via {_esc(result.extractor_used)})\n"
+                f"[bold]Title:[/bold] {_esc(result.title or 'Media')}\n"
+                f"[bold]Platform:[/bold] {_esc(result.platform)}  |  [bold]Mode:[/bold] {result.mode.value}\n"
                 f"[bold]Saved Files:[/bold]\n{files_text}",
                 border_style="green",
             )
         )
     else:
-        body = f"[bold red]{result.error_message or 'Download failed'}[/bold red]"
+        body = f"[bold red]{_esc(result.error_message or 'Download failed')}[/bold red]"
         if result.suggestion:
-            body += f"\n\n[bold yellow]Tip:[/bold yellow] {result.suggestion}"
-        _get_console().print(Panel(body, title=f"Failed ({result.error_category or 'error'})", border_style="red"))
+            body += f"\n\n[bold yellow]Tip:[/bold yellow] {_esc(result.suggestion)}"
+        _get_console().print(Panel(body, title=f"Failed ({_esc(result.error_category or 'error')})", border_style="red"))
 
 
 def _execute_download_with_progress(
@@ -551,8 +583,8 @@ def _execute_download_with_progress(
     prev_handler = signal.getsignal(signal.SIGINT)
 
     def _on_sigint(_signum: int, _frame: object) -> None:
+        # Signal-safe: only set the Event flag (never write to Rich console inside signal handler)
         cancel_event.set()
-        _get_console().print("\n[yellow]Cancelling download...[/yellow]")
 
     with contextlib.suppress(ValueError):
         signal.signal(signal.SIGINT, _on_sigint)
@@ -569,28 +601,29 @@ def _execute_download_with_progress(
             console=_get_console(),
             transient=True,
         ) as progress:
-            task_id = progress.add_task(f"Connecting ({detect_platform(request.url)})...", total=100)
+            task_id = progress.add_task(f"Connecting ({_esc(detect_platform(request.url))})...", total=100)
 
             def _on_progress(ev: ProgressEvent) -> None:
                 desc = ev.filename or ev.message or ev.status
                 if len(desc) > 45:
                     desc = desc[:42] + "..."
+                safe_desc = _esc(desc)
                 if ev.total_bytes and ev.downloaded_bytes is not None:
                     progress.update(
                         task_id,
                         total=ev.total_bytes,
                         completed=ev.downloaded_bytes,
-                        description=f"[cyan]{desc}[/cyan]",
+                        description=f"[cyan]{safe_desc}[/cyan]",
                     )
                 elif ev.percent is not None:
                     progress.update(
                         task_id,
                         total=100,
                         completed=ev.percent,
-                        description=f"[cyan]{desc}[/cyan]",
+                        description=f"[cyan]{safe_desc}[/cyan]",
                     )
                 else:
-                    progress.update(task_id, description=f"[yellow]{ev.message}[/yellow]")
+                    progress.update(task_id, description=f"[yellow]{_esc(ev.message)}[/yellow]")
 
             return engine.download(request, on_progress=_on_progress, cancel_event=cancel_event)
     finally:
@@ -850,6 +883,11 @@ def _cmd_config(args: argparse.Namespace) -> int:
                         raise ValueError(
                             "default_proxy must start with http://, https://, socks4://, or socks5://."
                         )
+                    elif proxy_has_credentials(val):
+                        raise ValueError(
+                            "Proxy credentials (user:pass@) cannot be saved in config.json for security. "
+                            "Pass --proxy per command instead."
+                        )
                     else:
                         setattr(cfg, key, val)
                 elif key == "theme":
@@ -866,10 +904,15 @@ def _cmd_config(args: argparse.Namespace) -> int:
                     low = val.lower()
                     if low in ("none", "null", ""):
                         setattr(cfg, key, None)
-                    elif low not in BROWSERS:
-                        raise ValueError(f"cookies_from_browser must be one of: {', '.join(BROWSERS)}.")
                     else:
-                        setattr(cfg, key, low)
+                        base_browser, *rest = val.split(":", 1)
+                        b_low = base_browser.strip().lower()
+                        if b_low not in BROWSERS:
+                            raise ValueError(
+                                f"cookies_from_browser must be one of: {', '.join(BROWSERS)} (optional :Profile)."
+                            )
+                        prof = rest[0].strip() if rest else ""
+                        setattr(cfg, key, f"{b_low}:{prof}" if prof else b_low)
                 elif key == "sponsorblock":
                     sb = val.lower()
                     if sb in ("none", "null", "off", ""):
@@ -892,7 +935,9 @@ def _cmd_config(args: argparse.Namespace) -> int:
     table.add_column("Key", style="cyan")
     table.add_column("Value")
     for field_name in UserConfig.__dataclass_fields__:
-        table.add_row(field_name, str(getattr(cfg, field_name)))
+        raw_val = getattr(cfg, field_name)
+        display_val = redact_sensitive_text(str(raw_val)) if field_name == "default_proxy" and raw_val else str(raw_val)
+        table.add_row(field_name, _esc(display_val))
     console.print(table)
     return 0
 
@@ -997,10 +1042,10 @@ def _cmd_history(args: argparse.Namespace) -> int:
             str(item.id),
             item.created_at,
             status_styles.get(item.status, item.status),
-            item.platform,
-            item.format_summary,
+            _esc(item.platform),
+            _esc(item.format_summary),
             format_size_bytes(item.total_size_bytes, exact=True) if item.total_size_bytes else "-",
-            title_short,
+            _esc(title_short),
         )
     console.print(table)
     return 0
@@ -1009,12 +1054,19 @@ def _cmd_history(args: argparse.Namespace) -> int:
 def _cmd_batch(args: argparse.Namespace, cfg: UserConfig) -> int:
     console = _get_console()
     urls: list[str] = []
+    skipped_warnings: list[str] = []
     for src in args.sources:
         p = Path(src)
         if p.is_file():
-            urls.extend(load_urls_from_file(p))
+            urls.extend(load_urls_from_file(p, warnings_out=skipped_warnings))
         else:
-            urls.append(normalize_url(src))
+            try:
+                urls.append(normalize_url(src))
+            except OmniDLError as exc:
+                skipped_warnings.append(f"{src}: {exc}")
+
+    for warn in skipped_warnings:
+        console.print(f"[yellow]Skipping invalid batch entry:[/yellow] {_esc(warn)}")
 
     if not urls:
         console.print("[yellow]No valid URLs found to download.[/yellow]")
@@ -1025,14 +1077,38 @@ def _cmd_batch(args: argparse.Namespace, cfg: UserConfig) -> int:
 
     console.print(f"[bold cyan]Starting batch download of {len(urls)} link(s)...[/bold cyan]")
 
+    cancel_event = threading.Event()
+    prev_handler = signal.getsignal(signal.SIGINT)
+
+    def _on_sigint(_signum: int, _frame: object) -> None:
+        cancel_event.set()
+
+    with contextlib.suppress(ValueError):
+        signal.signal(signal.SIGINT, _on_sigint)
+
     def _on_item_done(idx: int, total: int, res: DownloadResult) -> None:
         if res.success:
             tag = "[yellow]SKIP[/yellow]" if res.skipped else "[green]OK[/green]"
-            console.print(f"[{idx}/{total}] {tag} {res.title or res.url}")
+            console.print(f"[{idx}/{total}] {tag} {_esc(res.title or res.url)}")
         else:
-            console.print(f"[{idx}/{total}] [red]FAIL[/red] {res.url} — {res.error_message}")
+            console.print(
+                f"[{idx}/{total}] [red]FAIL[/red] {_esc(res.url)} — {_esc(res.error_message or 'error')}"
+            )
 
-    summary = engine.download_batch(urls, template_req, on_item_complete=_on_item_done)
+    try:
+        summary = engine.download_batch(
+            urls,
+            template_req,
+            on_item_complete=_on_item_done,
+            cancel_event=cancel_event,
+        )
+    finally:
+        with contextlib.suppress(ValueError):
+            signal.signal(signal.SIGINT, prev_handler)
+
+    if cancel_event.is_set():
+        console.print("[yellow]Batch download cancelled by user.[/yellow]")
+
     console.print(
         Panel(
             f"[bold]Total:[/bold] {summary.total}  |  "
@@ -1040,13 +1116,15 @@ def _cmd_batch(args: argparse.Namespace, cfg: UserConfig) -> int:
             f"[yellow]Skipped:[/yellow] {summary.skipped}  |  "
             f"[red]Failed:[/red] {summary.failed}",
             title="Batch Summary",
-            border_style="green" if summary.failed == 0 else "yellow",
+            border_style="green" if (summary.failed == 0 and not cancel_event.is_set()) else "yellow",
         )
     )
-    return 0 if summary.failed == 0 else 1
+    return 0 if (summary.failed == 0 and not cancel_event.is_set()) else 1
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    with contextlib.suppress(Exception):
+        configure_logging()
     cfg = load_config()
     raw_argv = list(sys.argv[1:] if argv is None else argv)
 

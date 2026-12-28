@@ -10,6 +10,7 @@ from typing import Any
 from .format_selector import SubtitlePlan, resolve_smart_subtitles
 from .models import DownloadMode, DownloadRequest, ProgressEvent
 from .probe_service import SilentYtdlpLogger
+from .url_utils import parse_browser_cookie_spec
 
 
 def is_subtitle_error(err_text: str) -> bool:
@@ -26,7 +27,10 @@ def is_subtitle_error(err_text: str) -> bool:
         )
     ):
         return True
-    return "http error 429" in low or "too many requests" in low
+    # Only treat HTTP 429 as subtitle-related when subtitle/caption context is present
+    return ("http error 429" in low or "too many requests" in low) and any(
+        tok in low for tok in ("sub", "caption", "timedtext", "tlang=", "vtt", "srt", "ttml")
+    )
 
 
 def prepare_smart_subtitles(
@@ -66,9 +70,9 @@ def prepare_smart_subtitles(
         "logger": SilentYtdlpLogger(),
     }
     if effective_request.cookies_from_browser:
-        probe_opts["cookiesfrombrowser"] = (
-            effective_request.cookies_from_browser.strip().lower(),
-        )
+        spec = parse_browser_cookie_spec(effective_request.cookies_from_browser)
+        if spec:
+            probe_opts["cookiesfrombrowser"] = spec
     elif effective_request.cookies_file:
         probe_opts["cookiefile"] = str(Path(effective_request.cookies_file).expanduser())
     if effective_request.proxy:

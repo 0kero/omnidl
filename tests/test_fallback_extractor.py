@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import io
-import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -68,13 +67,16 @@ def test_download_direct_stream_deduplicates_and_reports_speed_eta(
     payload = b"0123456789" * 1024
 
     class _FakeResp:
-        headers = {"Content-Length": str(len(payload))}
+        headers = {"Content-Length": str(len(payload)), "Content-Type": "video/mp4"}
 
         def __init__(self) -> None:
             self._buf = io.BytesIO(payload)
 
         def read(self, n: int = -1) -> bytes:
             return self._buf.read(n)
+
+        def geturl(self) -> str:
+            return "https://cdn.example.com/video/clip.mp4"
 
         def __enter__(self) -> _FakeResp:
             return self
@@ -86,7 +88,7 @@ def test_download_direct_stream_deduplicates_and_reports_speed_eta(
         def open(self, _req: Any, timeout: float = 30.0) -> _FakeResp:
             return _FakeResp()
 
-    monkeypatch.setattr(urllib.request, "build_opener", lambda *a, **kw: _FakeOpener())
+    monkeypatch.setattr("omnidl.fallback_extractor.build_ssl_opener", lambda *a, **kw: _FakeOpener())
 
     existing = tmp_path / "Sample Clip.mp4"
     existing.write_bytes(b"existing-file")

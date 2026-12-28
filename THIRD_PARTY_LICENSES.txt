@@ -1,0 +1,63 @@
+OmniDL — Third-Party Licenses & Binary Distribution Notice
+==========================================================
+
+1. OmniDL Source Code License
+-----------------------------
+OmniDL's original source code (Copyright (c) 2026 0kero) is licensed under the
+GNU General Public License version 2 (GPL-2.0-only). See the accompanying
+LICENSE file (and licenses/GPL-2.0.txt) and:
+  https://github.com/0kero/omnidl
+
+Trademark Notice: The "OmniDL" name and logo remain the property of 0kero.
+Modified redistributions / forks under GPL-2.0-only must use a distinct name
+and icon so users are not misled into thinking unofficial builds are official.
+
+2. Compiled Windows Binary Distribution Notice (GPLv2 / GPLv3 Compliance)
+-------------------------------------------------------------------------
+The standalone Windows releases (OmniDL-Setup.exe and OmniDL-Windows.zip)
+bundle third-party open-source components alongside OmniDL:
+
+(a) Combined Python Executable (OmniDL.exe) — GPL-2.0-only
+    OmniDL.exe bundles the Python packages `gallery-dl` (GPL-2.0-only) and
+    `mutagen` (GPL-2.0-or-later) together with OmniDL. In accordance with the
+    GNU General Public License, the combined OmniDL.exe executable is
+    redistributed under the terms of the GNU General Public License version 2
+    (GPL-2.0-only).
+    Local license text: licenses/GPL-2.0.txt (shipped alongside this notice)
+    Online reference:   https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt
+    Corresponding source code:
+      - OmniDL:     https://github.com/0kero/omnidl
+      - gallery-dl: https://github.com/mikf/gallery-dl
+      - mutagen:    https://github.com/quodlibet/mutagen
+
+(b) Separate Standalone Executables in bin/ (Aggregate Distribution)
+    The executables in `bin/` are unmodified standalone programs invoked only
+    as separate OS subprocesses (aggregate distribution, not linked into
+    OmniDL.exe):
+      - FFmpeg & FFprobe (`bin/ffmpeg.exe`, `bin/ffprobe.exe`)
+        License: GNU General Public License v3.0 or later (GPL-3.0-or-later)
+        Built with --enable-gpl --enable-version3 (including libx264, libx265)
+        Local license text: licenses/GPL-3.0.txt (shipped alongside this notice)
+        Online reference:   https://www.gnu.org/licenses/gpl-3.0.txt
+        Source & builds:    https://ffmpeg.org/  and  https://www.gyan.dev/ffmpeg/builds/
+      - Deno (`bin/deno.exe`)
+        License: MIT License
+        Source:  https://github.com/denoland/deno
+
+3. Other Bundled Python Dependencies
+------------------------------------
+- yt-dlp & yt-dlp-ejs   — The Unlicense (https://github.com/yt-dlp/yt-dlp)
+- pywebview             — BSD-3-Clause  (https://github.com/r0x0r/pywebview)
+- pythonnet             — MIT License   (https://github.com/pythonnet/pythonnet)
+- clr-loader            — MIT License   (https://github.com/pythonnet/clr-loader)
+- bottle                — MIT License   (https://github.com/bottlepy/bottle)
+- curl-cffi             — MIT License   (https://github.com/lexiforest/curl_cffi)
+- Pillow                — MIT-CMU       (https://github.com/python-pillow/Pillow)
+- certifi               — MPL-2.0       (https://github.com/certifi/python-certifi)
+- packaging             — Apache-2.0 OR BSD-2-Clause; redistributed under BSD-2-Clause
+                          for GPL-2.0 compatibility (https://github.com/pypa/packaging)
+- BeautifulSoup4        — MIT License   (https://www.crummy.com/software/BeautifulSoup/)
+- platformdirs          — MIT License   (https://github.com/tox-dev/platformdirs)
+- Rich                  — MIT License   (https://github.com/Textualize/rich)
+- static-ffmpeg         — MIT License   (https://github.com/zackees/static-ffmpeg)
+- Python runtime        — PSF License v2 (https://docs.python.org/3/license.html)

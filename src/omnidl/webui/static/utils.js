@@ -42,10 +42,12 @@ window.OmniUtils = (() => {
 
   const IG_SHORTHAND_RE = /^(?:@|(?:ig|story|stories):@?)([A-Za-z0-9](?:[A-Za-z0-9._]{0,28}[A-Za-z0-9])?)$/i;
 
+  const DOMAIN_OR_URL_RE = /^(?:https?:\/\/\S+|[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.[a-zA-Z]{2,}(?:[/:?#]\S*)?)$/;
+
   function isValidLinkOrShorthand(raw) {
     const trimmed = String(raw || "").trim();
-    if (!trimmed) return false;
-    return IG_SHORTHAND_RE.test(trimmed) || trimmed.includes(".");
+    if (!trimmed || /\s/.test(trimmed)) return false;
+    return IG_SHORTHAND_RE.test(trimmed) || DOMAIN_OR_URL_RE.test(trimmed);
   }
 
   function hostMatches(host, domain) {

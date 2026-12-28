@@ -2,19 +2,50 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import logging
 import os
+import shutil
 import tempfile
 import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
 
 from platformdirs import user_config_dir
 
 from .models import AudioFormat, DownloadMode, ImageFormat, VideoQuality, default_downloads_dir
 
+_LOGGER = logging.getLogger("omnidl.config")
 _CONFIG_LOCK = threading.Lock()
+
+
+def proxy_has_credentials(proxy: str | None) -> bool:
+    """Return True if a proxy URL embeds a username or password."""
+    if not proxy or not isinstance(proxy, str):
+        return False
+    try:
+        parsed = urlparse(proxy.strip())
+        return bool(parsed.username or parsed.password)
+    except ValueError:
+        return "@" in proxy
+
+
+def _coerce_bool(val: Any, default: bool) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return bool(val)
+    if isinstance(val, str):
+        low = val.strip().lower()
+        if low in ("1", "true", "yes", "on"):
+            return True
+        if low in ("0", "false", "no", "off", ""):
+            return False
+    return default
 
 
 def get_config_path() -> Path:
@@ -79,6 +110,19 @@ class UserConfig:
         except ValueError:
             self.default_image_format = ImageFormat.ORIGINAL.value
 
+        self.organize_by_platform = _coerce_bool(self.organize_by_platform, False)
+        self.short_video_best_quality = _coerce_bool(self.short_video_best_quality, True)
+        self.default_subtitles = _coerce_bool(self.default_subtitles, False)
+        self.compat_mp4 = _coerce_bool(self.compat_mp4, True)
+        self.embed_thumbnail = _coerce_bool(self.embed_thumbnail, True)
+        self.embed_metadata = _coerce_bool(self.embed_metadata, True)
+        self.auto_update_engine = _coerce_bool(self.auto_update_engine, False)
+        self.check_app_updates = _coerce_bool(self.check_app_updates, True)
+
+        if self.default_proxy and proxy_has_credentials(self.default_proxy):
+            _LOGGER.warning("Stripped credentials-bearing default_proxy from config for security.")
+            self.default_proxy = None
+
         try:
             self.concurrent_fragments = max(1, min(16, int(self.concurrent_fragments)))
         except (TypeError, ValueError):
@@ -98,6 +142,13 @@ class UserConfig:
         return Path(self.output_dir).expanduser()
 
 
+def _backup_corrupt_config(cfg_path: Path, reason: str) -> None:
+    bak_path = cfg_path.with_suffix(cfg_path.suffix + ".bak")
+    with contextlib.suppress(OSError):
+        shutil.copy2(cfg_path, bak_path)
+    _LOGGER.warning("Config file %s was invalid (%s); backed up to %s and loaded defaults.", cfg_path, reason, bak_path)
+
+
 def load_config(path: Path | None = None) -> UserConfig:
     cfg_path = path or get_config_path()
     if not cfg_path.exists():
@@ -105,10 +156,12 @@ def load_config(path: Path | None = None) -> UserConfig:
     try:
         raw = json.loads(cfg_path.read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
+            _backup_corrupt_config(cfg_path, "root JSON is not an object")
             return UserConfig()
         valid_fields = {k: v for k, v in raw.items() if k in UserConfig.__dataclass_fields__}
         return UserConfig(**valid_fields)
-    except Exception:
+    except Exception as exc:
+        _backup_corrupt_config(cfg_path, str(exc))
         return UserConfig()
 
 

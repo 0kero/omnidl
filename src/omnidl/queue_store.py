@@ -27,9 +27,13 @@ def get_queue_db_path() -> Path:
     return get_data_dir() / "queue.db"
 
 
-def serialize_download_request(req: DownloadRequest) -> str:
+def serialize_download_request(
+    req: DownloadRequest,
+    *,
+    preserve_auth_reattach: bool = False,
+) -> str:
     """Serialize a DownloadRequest to JSON while strictly excluding cookie paths and proxy credentials."""
-    had_cookies_file = req.cookies_file is not None
+    had_cookies_file = (req.cookies_file is not None) or preserve_auth_reattach
     had_auth_proxy = _proxy_has_credentials(req.proxy)
     payload: dict[str, Any] = {
         "url": req.url,
@@ -47,6 +51,7 @@ def serialize_download_request(req: DownloadRequest) -> str:
         "playlist_subfolder": req.playlist_subfolder,
         "subtitles": req.subtitles,
         "subtitle_langs": list(req.subtitle_langs),
+        "write_auto_subtitles": req.write_auto_subtitles,
         "embed_thumbnail": req.embed_thumbnail,
         "embed_metadata": req.embed_metadata,
         "clip": {"start": req.clip.start, "end": req.clip.end} if req.clip else None,
@@ -136,6 +141,7 @@ def deserialize_download_request(raw: str, fallback_url: str) -> DownloadRequest
         playlist_subfolder=bool(data.get("playlist_subfolder", True)),
         subtitles=bool(data.get("subtitles", False)),
         subtitle_langs=sub_langs,
+        write_auto_subtitles=bool(data.get("write_auto_subtitles", True)),
         embed_thumbnail=bool(data.get("embed_thumbnail", True)),
         embed_metadata=bool(data.get("embed_metadata", True)),
         clip=clip,
@@ -165,20 +171,29 @@ class QueueStore:
         self._init_db()
 
     @contextlib.contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
+    def _connect(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0, isolation_level=None)
         try:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA busy_timeout = 10000")
-            with conn:
+            if write:
+                conn.execute("BEGIN IMMEDIATE")
+            try:
                 yield conn
+                if write:
+                    conn.execute("COMMIT")
+            except Exception:
+                if write and conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
         finally:
             conn.close()
 
     def _init_db(self) -> None:
-        with self._lock, self._connect() as conn:
+        with self._lock, self._connect(write=False) as conn:
             conn.execute("PRAGMA journal_mode = WAL")
+        with self._lock, self._connect(write=True) as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS queue_items (
@@ -194,11 +209,10 @@ class QueueStore:
                 )
                 """
             )
-            conn.commit()
 
     def save_rows(self, rows: list[dict[str, Any]]) -> None:
         """Atomically replace persisted queue snapshot."""
-        with self._lock, self._connect() as conn:
+        with self._lock, self._connect(write=True) as conn:
             conn.execute("DELETE FROM queue_items")
             conn.executemany(
                 """
@@ -222,7 +236,6 @@ class QueueStore:
                     for idx, r in enumerate(rows)
                 ],
             )
-            conn.commit()
 
     def load_rows(self) -> list[dict[str, Any]]:
         """Load persisted queue rows in FIFO order, recovering crashed 'running' items."""
@@ -270,6 +283,5 @@ class QueueStore:
             return out
 
     def clear(self) -> None:
-        with self._lock, self._connect() as conn:
+        with self._lock, self._connect(write=True) as conn:
             conn.execute("DELETE FROM queue_items")
-            conn.commit()

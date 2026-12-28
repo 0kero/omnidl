@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 _DRM_WORD_RE = re.compile(r"\bdrm\b")
+_LOGIN_PHRASE_RE = re.compile(r"\blog\s+in\b")
 
 
 class OmniDLError(Exception):
@@ -132,6 +133,21 @@ def classify_error(exc: Exception | str) -> OmniDLError:
             original_error=orig,
         )
 
+    if any(
+        token in lower
+        for token in (
+            "http error 404",
+            "404 not found",
+            "http error 410",
+            "410 gone",
+        )
+    ):
+        return UnavailableMediaError(
+            f"The requested media is unavailable or has been removed ({raw}).",
+            suggestion="Verify the URL opens in a normal browser and is not deleted.",
+            original_error=orig,
+        )
+
     if _DRM_WORD_RE.search(lower) or any(
         token in lower
         for token in (
@@ -184,13 +200,25 @@ def classify_error(exc: Exception | str) -> OmniDLError:
             original_error=orig,
         )
 
-    if any(
+    if _LOGIN_PHRASE_RE.search(lower) or any(
         token in lower
         for token in (
             "sign in to confirm",
             "login required",
-            "log in",
-            "cookies",
+            "cookies.txt",
+            "--cookies",
+            "cookies are required",
+            "need cookies",
+            "require cookies",
+            "requires cookies",
+            "with cookies",
+            "session cookies",
+            "valid cookies",
+            "export cookies",
+            "provide cookies",
+            "passing cookies",
+            "fresh cookies",
+            "browser cookies",
             "age-restricted",
             "confirm your age",
             "members-only",

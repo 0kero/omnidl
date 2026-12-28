@@ -174,7 +174,12 @@
       );
       if (hit) addTrack(hit, "auto-tr");
     }
-    return tracks.slice(0, 14);
+    if (state.videoSelectedSubLangs) {
+      for (const chosen of state.videoSelectedSubLangs) {
+        if (allAuto.includes(chosen)) addTrack(chosen, "auto-tr");
+      }
+    }
+    return tracks.slice(0, 18);
   }
 
   function matchPreferredAgainstVideo(info) {
@@ -198,6 +203,7 @@
     const bar = $("videoSubsBar");
     const statusEl = $("videoSubsStatus");
     const chipsEl = $("videoSubsChips");
+    const autoSel = $("videoAutoSubAddSelect");
     if (!bar) return;
 
     const show = state.mode === "video" && $("subsChk").checked && Boolean(state.lastInfo);
@@ -205,14 +211,48 @@
     if (!show) return;
 
     const tracks = getAvailableTracksForVideo(state.lastInfo);
-    if (!tracks.length) {
+    const allAuto = Array.isArray(state.lastInfo.auto_subtitles) ? state.lastInfo.auto_subtitles : [];
+    if (!tracks.length && !allAuto.length) {
       statusEl.textContent = "No subtitles available on this video — video will download cleanly without subtitles.";
       chipsEl.innerHTML = "";
+      if (autoSel) autoSel.classList.add("hidden");
       return;
     }
 
     if (state.videoSelectedSubLangs === null) {
       state.videoSelectedSubLangs = new Set(matchPreferredAgainstVideo(state.lastInfo));
+    }
+
+    // Populate '+ Auto-Translate...' dropdown with remaining YouTube auto-translated languages
+    if (autoSel) {
+      const shownLower = new Set(tracks.map((t) => String(t.code).toLowerCase()));
+      const extraAuto = allAuto.filter((c) => {
+        const low = String(c).toLowerCase();
+        return low && low !== "live_chat" && !shownLower.has(low);
+      });
+      if (extraAuto.length > 0) {
+        const priority = ["ar", "en", "fr", "es", "de", "tr", "it", "pt", "ru", "ja", "ko", "zh-Hans", "hi"];
+        const ordered = [
+          ...priority.filter((p) => extraAuto.some((c) => c.toLowerCase() === p.toLowerCase())).map((p) => extraAuto.find((c) => c.toLowerCase() === p.toLowerCase())),
+          ...extraAuto.filter((c) => !priority.some((p) => p.toLowerCase() === c.toLowerCase())),
+        ];
+        autoSel.innerHTML =
+          '<option value="">+ Auto-Translate...</option>' +
+          ordered
+            .map((code) => `<option value="${escapeHtml(code)}">${escapeHtml(formatLangLabel(code))}</option>`)
+            .join("");
+        autoSel.classList.remove("hidden");
+        autoSel.onchange = () => {
+          const picked = autoSel.value;
+          if (picked) {
+            state.videoSelectedSubLangs.add(picked);
+            autoSel.value = "";
+            renderVideoSubtitlesBar();
+          }
+        };
+      } else {
+        autoSel.classList.add("hidden");
+      }
     }
 
     const activeCount = state.videoSelectedSubLangs.size;
@@ -275,6 +315,8 @@
 
     // Always reset mode cleanly for each newly pasted link (never stay stuck in Image mode from a prior photo)
     state.lastInfo = null;
+    state.userOverrodeMode = false;
+    state.clipDuration = 600;
     if (isImageFirstUrl(url)) {
       setMode("image");
     } else if (isAudioFirstUrl(url)) {
@@ -362,8 +404,12 @@
 
     const thumbImg = $("previewThumbImg");
     const thumbFb = $("previewThumbFallback");
-    if (info.thumbnail_url) {
-      thumbImg.src = info.thumbnail_url;
+    const safeThumbUrl =
+      typeof info.thumbnail_url === "string" && /^https?:\/\//i.test(info.thumbnail_url.trim())
+        ? info.thumbnail_url.trim()
+        : "";
+    if (safeThumbUrl) {
+      thumbImg.src = safeThumbUrl;
       thumbImg.onload = () => {
         thumbImg.classList.remove("hidden");
         thumbFb.classList.add("hidden");
@@ -410,22 +456,22 @@
       $("previewNoticeText").textContent = "";
     }
 
-    // Auto-switch Video / Audio / Image only when inspecting a new URL (never clobber user's Audio Only choice on re-inspect)
-    if (!res.from_cache && isNewUrl && info.suggested_mode) {
+    // Auto-switch Video / Audio / Image only when inspecting a new URL and the user hasn't manually switched mode mid-inspect
+    if (!state.userOverrodeMode && isNewUrl && info.suggested_mode) {
       setMode(info.suggested_mode);
     }
     updateModeAvailability();
 
-    // Auto-Best quality for short social videos & Reels (< 5 minutes) without overwriting saved default_quality
+    // Auto-Best quality for short social videos & Reels (< 5 minutes) — also applies on cached re-paste of a new URL
     if (
-      !res.from_cache &&
+      (isNewUrl || !res.from_cache) &&
       state.mode === "video" &&
       !info.is_playlist &&
       state.settings.short_video_best_quality !== false
     ) {
       if (info.is_short_video) {
         setQuality("best", true);
-        appendLog("[Auto-Quality] Short video (<5 min) -> Best quality");
+        if (!res.from_cache) appendLog("[Auto-Quality] Short video (<5 min) -> Best quality");
       } else if (state.settings.default_quality) {
         setQuality(state.settings.default_quality, false);
       }
@@ -438,6 +484,13 @@
       $("clipEndSlider").max = String(dur);
       $("clipStartSlider").value = "0";
       $("clipEndSlider").value = String(dur);
+      if (state.clipEnabled) syncClipUI();
+    } else if (!info.is_playlist) {
+      state.clipDuration = 600;
+      $("clipStartSlider").max = "599";
+      $("clipEndSlider").max = "600";
+      $("clipStartSlider").value = "0";
+      $("clipEndSlider").value = "60";
       if (state.clipEnabled) syncClipUI();
     }
 
@@ -486,6 +539,7 @@
       $("sizeDetail").textContent = `Pick at least 1 ${App.playlistUnit(false)}`;
       return;
     }
+    const seq = ++state.estimateSeq;
     const res = await api().estimate_size(
       url,
       state.playlistEnabled,
@@ -498,10 +552,37 @@
       App.getPlaylistItemsSpec(),
       state.imageFormat
     );
+    if (seq !== state.estimateSeq) return;
     if (res && res.ok) {
       $("sizeValue").textContent = res.label || "—";
       $("sizeDetail").textContent = res.detail || "";
     }
+  }
+
+  function buildQueueTemplatePayload() {
+    const cookieChoice = $("cookiesSelect").value;
+    const cookiesBrowser = !["none", "file"].includes(cookieChoice) ? cookieChoice : null;
+    const cookiesFile = cookieChoice === "file" ? state.cookiesFile : null;
+    return {
+      url: "",
+      mode: state.mode,
+      quality: state.quality,
+      audio_format: state.audioFormat,
+      audio_bitrate: state.audioBitrate,
+      image_format: state.imageFormat,
+      compat_mp4: $("compatChk").checked,
+      subtitles: state.mode === "video" ? $("subsChk").checked : false,
+      subtitle_langs: [...state.preferredSubLangs],
+      organize_by_platform: $("byPlatformChk").checked,
+      output_dir: $("saveToInput").value.trim(),
+      allow_playlist: false,
+      playlist_items: null,
+      playlist_subfolder: $("plSubfolderChk").checked,
+      clip: null,
+      cookies_from_browser: cookiesBrowser,
+      cookies_file: cookiesFile,
+      auto_delete_cookies_file: false,
+    };
   }
 
   function buildPayloadFromUI() {
@@ -570,6 +651,7 @@
     if (name === "download_done") {
       setBusy(false);
       App.hydrateAppInfo(data.app);
+      if (data.settings) state.settings = data.settings;
       if (data.history) App.renderHistory(data.history, data.history_count);
 
       if (data.cookies_deleted) {
@@ -604,10 +686,10 @@
         }
       } else if (r.error_category === "cancelled") {
         $("progressFill").style.width = "0%";
-        $("progressStatus").textContent = "Download cancelled (partial files cleaned up).";
+        $("progressStatus").textContent = "Download cancelled (partial files discarded; completed items kept).";
         $("progressStats").textContent = "";
         $("doneQuickActions").classList.add("hidden");
-        appendLog("[Cancelled] Download stopped and partial files removed.");
+        appendLog("[Cancelled] Download stopped; uncommitted partial files discarded.");
         showToast("Download cancelled", "warn");
       } else {
         $("progressFill").style.width = "0%";
@@ -629,7 +711,8 @@
       const el = document.querySelector(`[data-qmsg="${CSS.escape(data.item_id)}"]`);
       if (el) {
         const pct = data.percent !== null && data.percent !== undefined ? ` (${data.percent}%)` : "";
-        el.textContent = `${data.message || "Downloading..."}${pct}`;
+        const prefix = el.dataset.qprefix ? `${el.dataset.qprefix} • ` : "";
+        el.textContent = `${prefix}${data.message || "Downloading..."}${pct}`;
       }
       return;
     }
@@ -646,9 +729,13 @@
       if (data.engine && data.engine.updated) {
         showToast(data.engine.message, "ok");
       } else if (data.engine && data.engine.update_available) {
-        const msg = `Engine update available (open System -> Check & Update Now).`;
+        const msg = "Engine update available — click Install Engine Update in System.";
         $("updateBanner").classList.remove("hidden");
         $("updateBannerText").textContent = msg;
+        if ($("updateInstallBtn")) {
+          $("updateInstallBtn").classList.remove("hidden");
+          $("updateInstallBtn").onclick = () => App.runUpdateCheck(true, true);
+        }
         showToast(msg, "info");
       }
       if (data.app && data.app.update_available) {
@@ -703,7 +790,7 @@
     $("urlInput").addEventListener("input", () => {
       const val = $("urlInput").value.trim();
       $("clearUrlBtn").classList.toggle("hidden", !val);
-      if (!val) {
+      if (!val || (state.lastInspectUrl && val !== state.lastInspectUrl)) {
         resetUrlInspectionState();
       }
     });
@@ -759,15 +846,22 @@
 
     // Mode, Quality, Audio Format, Image Format, Bitrate Chips
     $("modeVideoBtn").addEventListener("click", () => {
-      if (!$("modeVideoBtn").disabled) setMode("video");
+      if (!$("modeVideoBtn").disabled) {
+        state.userOverrodeMode = true;
+        setMode("video");
+      }
     });
     $("modeAudioBtn").addEventListener("click", () => {
-      if (!$("modeAudioBtn").disabled) setMode("audio");
+      if (!$("modeAudioBtn").disabled) {
+        state.userOverrodeMode = true;
+        setMode("audio");
+      }
     });
     if ($("modeImageBtn")) {
       $("modeImageBtn").addEventListener("click", () => {
         if ($("modeImageBtn").disabled) return;
         const wasImage = state.mode === "image";
+        state.userOverrodeMode = true;
         setMode("image");
         if (!wasImage && $("urlInput").value.trim()) {
           runInspect(undefined, true);
@@ -913,16 +1007,22 @@
         $("setOutputDirText").textContent = res.path;
       }
     });
-    $("openFolderBtn").addEventListener("click", () => api().open_path($("saveToInput").value, true));
-    $("doneOpenFileBtn").addEventListener("click", () => {
-      if (state.lastSavedFiles.length) api().open_path(state.lastSavedFiles[0], false);
+    $("openFolderBtn").addEventListener("click", async () => {
+      const res = await api().open_path($("saveToInput").value, true);
+      if (!res || !res.ok) showToast((res && res.error) || "Could not open folder", "err");
     });
-    $("doneOpenFolderBtn").addEventListener("click", () => {
+    $("doneOpenFileBtn").addEventListener("click", async () => {
       if (state.lastSavedFiles.length) {
-        api().open_path(parentDir(state.lastSavedFiles[0]) || $("saveToInput").value, true);
-      } else {
-        api().open_path($("saveToInput").value, true);
+        const res = await api().open_path(state.lastSavedFiles[0], false);
+        if (!res || !res.ok) showToast((res && res.error) || "Could not open file", "err");
       }
+    });
+    $("doneOpenFolderBtn").addEventListener("click", async () => {
+      const target = state.lastSavedFiles.length
+        ? parentDir(state.lastSavedFiles[0]) || $("saveToInput").value
+        : $("saveToInput").value;
+      const res = await api().open_path(target, true);
+      if (!res || !res.ok) showToast((res && res.error) || "Could not open folder", "err");
     });
 
     // Primary Download / Queue / Cancel
@@ -961,6 +1061,8 @@
         setBusy(false);
         $("progressStatus").textContent = (res && res.error) || "Could not start download";
         showToast((res && res.error) || "Error starting download", "err");
+      } else if (res.settings) {
+        state.settings = res.settings;
       }
     });
     $("cancelBtn").addEventListener("click", () => api().cancel_download());
@@ -1023,6 +1125,7 @@
     runInspect,
     refreshSizeEstimate,
     buildPayloadFromUI,
+    buildQueueTemplatePayload,
   });
 
   let initialized = false;

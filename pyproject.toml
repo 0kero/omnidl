@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "omnidl"
-version = "3.5.0"
+version = "3.6.0"
 description = "Universal Python video, audio & image downloader with Windows Desktop GUI, CLI, Clipping, Playlists, Galleries, Queue & History."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -30,7 +30,7 @@ classifiers = [
     "Environment :: Win32 (MS Windows)",
     "Intended Audience :: End Users/Desktop",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
+    "License :: OSI Approved :: GNU General Public License v2 (GPLv2)",
     "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",
     "Operating System :: MacOS",

@@ -22,7 +22,52 @@ _LOGGER = logging.getLogger("omnidl.instagram_public")
 _IG_SHORTCODE_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 _IG_POST_RE = re.compile(r"/(?:p|tv)/([A-Za-z0-9_-]{5,45})(?:/|$)")
 _IG_STORY_RE = re.compile(r"^/stories/(?:highlights/\d+|[^/?#]+)(?:/\d+)?/?$", re.IGNORECASE)
-_EMBED_GQL_STRING_RE = re.compile(r'"((?:[^"\\]|\\.)*shortcode_media(?:[^"\\]|\\.)*)"')
+
+
+def _extract_embed_gql_strings(html: str) -> list[str]:
+    """Extract JS double-quoted string literals containing 'shortcode_media' in linear time (no ReDoS)."""
+    results: list[str] = []
+    marker = "shortcode_media"
+    n = len(html)
+    search_from = 0
+    while search_from < n:
+        hit = html.find(marker, search_from)
+        if hit < 0:
+            break
+        # Walk backwards to opening unescaped double quote
+        start = hit - 1
+        while start >= 0:
+            if html[start] == '"':
+                bs = 0
+                k = start - 1
+                while k >= 0 and html[k] == "\\":
+                    bs += 1
+                    k -= 1
+                if bs % 2 == 0:
+                    break
+            start -= 1
+        if start < 0:
+            search_from = hit + len(marker)
+            continue
+        # Walk forwards from start + 1 to closing unescaped double quote
+        i = start + 1
+        escaped = False
+        end = -1
+        while i < n:
+            ch = html[i]
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                end = i
+                break
+            i += 1
+        if end < 0:
+            break
+        results.append(html[start + 1 : end])
+        search_from = end + 1
+    return results
 
 
 @dataclass(frozen=True)
@@ -172,7 +217,8 @@ def parse_instagram_polaris_media(
                 slides.append(
                     PublicInstagramSlide(index=idx, url=vid_url, is_video=True, width=w, height=h)
                 )
-                return
+            # Do not silently degrade a video slide to its poster thumbnail if video_url is gated/missing
+            return
 
         img_url: str | None = None
         w = h = None
@@ -302,7 +348,7 @@ def _fetch_embed_captioned_fallback(
             )
             with opener.open(req, timeout=timeout) as resp:
                 html = resp.read(2 * 1024 * 1024).decode("utf-8", errors="replace")
-            for raw_js_str in _EMBED_GQL_STRING_RE.findall(html):
+            for raw_js_str in _extract_embed_gql_strings(html):
                 try:
                     unescaped = json.loads(f'"{raw_js_str}"')
                     payload = json.loads(unescaped)
