@@ -93,12 +93,15 @@ jobs:
             }
           }
           # Smoke-test bundled executables to guarantee they are real working binaries (never broken shims)
-          & "dist\OmniDL\bin\ffmpeg.exe" -version | Select-Object -First 1
+          $ffOut = & "dist\OmniDL\bin\ffmpeg.exe" -version
           if ($LASTEXITCODE -ne 0) { Write-Error "Bundled ffmpeg.exe smoke test failed"; exit 1 }
-          & "dist\OmniDL\bin\ffprobe.exe" -version | Select-Object -First 1
+          Write-Host ($ffOut | Select-Object -First 1)
+          $fpOut = & "dist\OmniDL\bin\ffprobe.exe" -version
           if ($LASTEXITCODE -ne 0) { Write-Error "Bundled ffprobe.exe smoke test failed"; exit 1 }
-          & "dist\OmniDL\bin\deno.exe" --version | Select-Object -First 1
+          Write-Host ($fpOut | Select-Object -First 1)
+          $denoOut = & "dist\OmniDL\bin\deno.exe" --version
           if ($LASTEXITCODE -ne 0) { Write-Error "Bundled deno.exe smoke test failed"; exit 1 }
+          Write-Host ($denoOut | Select-Object -First 1)
 
           # Confirm PyInstaller collected yt_dlp and gallery_dl into the frozen archive
           $xref = Get-Content "build\OmniDL\xref-OmniDL.html" -Raw -ErrorAction SilentlyContinue
