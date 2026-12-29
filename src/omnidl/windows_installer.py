@@ -125,6 +125,8 @@ def _register_windows_app(
     uninstaller_path: Path,
     version: str,
 ) -> None:
+    if sys.platform != "win32":
+        return
     import winreg
 
     # 1. App Paths (enables Win+R -> "OmniDL" and Windows Search resolution)

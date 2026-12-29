@@ -165,7 +165,9 @@ def _configure_win32_apis() -> None:
 
 
 def _find_omnidl_hwnd(window_title: str) -> int:
-    """Locate an existing OmniDL window by exact title or 'OmniDL' title prefix."""
+    """Locate an existing OmniDL window by exact title or 'OmniDL v' title prefix."""
+    if sys.platform != "win32":
+        return 0
     u32 = ctypes.windll.user32
     hwnd = u32.FindWindowW(None, window_title)
     if hwnd:

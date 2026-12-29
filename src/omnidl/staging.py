@@ -29,6 +29,8 @@ _WIN32_K32: Any | None = None
 
 
 def _get_win32_kernel32() -> Any:
+    if sys.platform != "win32":
+        return None
     global _WIN32_K32
     if _WIN32_K32 is None:
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
