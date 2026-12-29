@@ -674,7 +674,22 @@
       const speed = fmtSpeed(data.speed_bytes_per_sec);
       const eta = data.eta_seconds ? `ETA ${Math.round(data.eta_seconds)}s` : "";
       const pct = data.percent !== null && data.percent !== undefined ? `${data.percent}%` : "";
-      $("progressStatus").textContent = data.filename || data.message || "Downloading...";
+      const isWaitMsg = typeof data.message === "string" && /^waiting\b/i.test(data.message);
+      const itemPrefix =
+        data.item_index && data.item_total
+          ? `[${data.item_index}/${data.item_total}] `
+          : data.item_index
+            ? `[#${data.item_index}] `
+            : "";
+      if (isWaitMsg) {
+        $("progressStatus").textContent = data.filename
+          ? `${itemPrefix}${data.filename} — ${data.message}`
+          : data.message;
+      } else {
+        const baseLabel = data.filename || data.message || "Downloading...";
+        $("progressStatus").textContent =
+          itemPrefix && !baseLabel.startsWith("[") ? `${itemPrefix}${baseLabel}` : baseLabel;
+      }
       $("progressStats").textContent = [pct, speed, eta].filter(Boolean).join(" • ");
       return;
     }
@@ -1098,7 +1113,13 @@
         state.settings = res.settings;
       }
     });
-    $("cancelBtn").addEventListener("click", () => api().cancel_download());
+    $("cancelBtn").addEventListener("click", async () => {
+      if (!state.downloading) return;
+      $("cancelBtn").disabled = true;
+      $("progressStatus").textContent = "Cancelling download...";
+      $("progressStats").textContent = "";
+      await api().cancel_download();
+    });
     $("addToQueueBtn").addEventListener("click", async () => {
       if (state.playlistEnabled && state.playlistMode === "range") {
         App.syncPlaylistRange("from", true);

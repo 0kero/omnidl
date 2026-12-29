@@ -79,10 +79,17 @@ def cleanup_staging_dir(staging_dir: Path) -> None:
             time.sleep(0.08 * (attempt + 1))
 
 
-def cleanup_orphaned_staging_dirs(root_dir: Path, *, max_age_seconds: float = 3600.0) -> int:
+def cleanup_orphaned_staging_dirs(
+    root_dir: Path,
+    *,
+    max_age_seconds: float = 3600.0,
+    dead_pid_min_age_seconds: float = 5.0,
+) -> int:
     """Remove stale `.omnidl_tmp_*` directories from root_dir and 1-level platform subfolders.
 
     Skips staging directories whose owning PID is still alive so long-running downloads are never touched.
+    Directories whose owning PID is confirmed dead are cleaned after `dead_pid_min_age_seconds` (5s)
+    instead of waiting a full hour.
     """
     root = Path(root_dir).expanduser()
     if not root.is_dir():
@@ -106,11 +113,14 @@ def cleanup_orphaned_staging_dirs(root_dir: Path, *, max_age_seconds: float = 36
             if not entry.is_dir() or not entry.name.startswith(STAGING_DIR_PREFIX):
                 continue
             m = _STAGING_PID_RE.match(entry.name)
-            if m and _is_pid_alive(int(m.group(1))):
-                continue
+            threshold = max_age_seconds
+            if m:
+                if _is_pid_alive(int(m.group(1))):
+                    continue
+                threshold = min(max_age_seconds, dead_pid_min_age_seconds)
             try:
                 age = now - entry.stat().st_mtime
-                if age >= max_age_seconds:
+                if age >= threshold:
                     shutil.rmtree(entry, ignore_errors=True)
                     if not entry.exists():
                         removed += 1

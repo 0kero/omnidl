@@ -8,6 +8,7 @@ and generic OpenGraph webpage images.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
 import threading
@@ -18,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import __version__
 from .errors import (
     AuthenticationRequiredError,
     DownloadCancelledError,
@@ -205,8 +207,13 @@ def _configure_gallery_dl(
     cfg.set(("extractor",), "directory", ["{_omnidl_dir}"] if use_subfolder else [])
     cfg.set(("extractor",), "filename", "{_omnidl_stem}.{extension}")
     cfg.set(("extractor",), "skip", not overwrite)
-    cfg.set(("extractor",), "retries", 3)
-    cfg.set(("extractor",), "timeout", 25.0)
+    cfg.set(("extractor",), "retries", 2)
+    cfg.set(("extractor",), "timeout", 20.0)
+    cfg.set(("extractor",), "sleep-429", 4.0)
+    cfg.set(("downloader",), "retries", 2)
+    cfg.set(("downloader",), "timeout", 20.0)
+    cfg.set(("downloader",), "sleep-429", 4.0)
+    cfg.set(("downloader",), "progress", 0.25)
     cfg.set(("extractor", "instagram"), "include", "posts,reels,stories,highlights")
 
     # Always clear gallery-dl's process-wide browser cookie cache so cookies never leak to unauthenticated runs
@@ -226,6 +233,60 @@ def _configure_gallery_dl(
 
     if rate_limit:
         cfg.set(("downloader",), "rate", rate_limit)
+
+
+def _apply_extractor_overrides(gdl: Any, ext_obj: Any, *, is_download: bool = False) -> None:
+    """Apply site-specific policy defaults (e.g. Wikimedia compliant UA & polite download spacing)."""
+    basecat = str(getattr(ext_obj, "basecategory", "") or "").lower()
+    cat = str(getattr(ext_obj, "category", "") or "").lower()
+    if basecat == "wikimedia" or cat in {"wikimedia", "wikipedia"}:
+        ext_obj.useragent = f"OmniDL/{__version__} (https://github.com/0kero/omnidl) gallery-dl"
+        if is_download and cat:
+            gdl.config.set(("extractor", cat), "sleep", 0.45)
+
+
+def _cancellable_wait_seconds(
+    seconds: float,
+    reason: str,
+    *,
+    gdl: Any,
+    cancel_event: threading.Event | None,
+    emit: Callable[[ProgressEvent], None],
+    item_label: list[str],
+    item_idx: list[int],
+    item_total: int | None,
+) -> None:
+    """Sleep in short interruptible slices while reporting live countdown status to the UI."""
+    if seconds <= 0:
+        return
+    if cancel_event is not None and cancel_event.is_set():
+        raise gdl.exception.TerminateExtraction()
+    end = time.monotonic() + float(seconds)
+    last_report = 0.0
+    while True:
+        if cancel_event is not None and cancel_event.is_set():
+            raise gdl.exception.TerminateExtraction()
+        rem = end - time.monotonic()
+        if rem <= 0:
+            return
+        now = time.monotonic()
+        if seconds >= 1.5 and (now - last_report) >= 1.0:
+            last_report = now
+            emit(
+                ProgressEvent(
+                    status="downloading",
+                    filename=item_label[0] or None,
+                    message=f"Waiting {max(1, int(round(rem)))}s ({reason})...",
+                    item_index=item_idx[0] or None,
+                    item_total=item_total,
+                )
+            )
+        slice_sec = min(0.12, rem)
+        if cancel_event is not None:
+            if cancel_event.wait(slice_sec):
+                raise gdl.exception.TerminateExtraction()
+        else:
+            time.sleep(slice_sec)
 
 
 def _extract_kw_author(kwdict: dict[str, Any]) -> str | None:
@@ -533,6 +594,7 @@ def _download_instagram_public_album(
         else staging_dir
     )
     local_saved: list[Path] = []
+    committed_local: list[Path] = []
     try:
         for pos, slide in enumerate(filtered_slides, start=1):
             if cancel_event is not None and cancel_event.is_set():
@@ -569,18 +631,27 @@ def _download_instagram_public_album(
                     raise
                 local_saved.append(out_v)
             else:
-                local_saved.append(
-                    _download_single_direct_image(
-                        slide.url,
-                        staged_target_dir,
-                        stem,
-                        referer=None,
-                        proxy=request.proxy,
-                        overwrite=True,
-                        image_format=request.image_format,
-                        cancel_event=cancel_event,
-                    )
+                saved_photo = _download_single_direct_image(
+                    slide.url,
+                    staged_target_dir,
+                    stem,
+                    referer=None,
+                    proxy=request.proxy,
+                    overwrite=True,
+                    image_format=request.image_format,
+                    cancel_event=cancel_event,
                 )
+                if cancel_event is not None and cancel_event.is_set():
+                    raise DownloadCancelledError("Download cancelled by user.")
+                if request.mode == DownloadMode.IMAGE:
+                    saved_photo = commit_staged_file(
+                        saved_photo,
+                        out_dir,
+                        staging_root=staging_dir,
+                        overwrite=request.overwrite,
+                    )
+                    committed_local.append(saved_photo)
+                local_saved.append(saved_photo)
         if not local_saved:
             return None
         return _finalize_downloaded_files(
@@ -599,7 +670,8 @@ def _download_instagram_public_album(
             staging_root=staging_dir,
         )
     except DownloadCancelledError:
-        _cleanup_new_files(local_saved, existing_snapshot)
+        uncommitted = [p for p in local_saved if p not in committed_local]
+        _cleanup_new_files(uncommitted, existing_snapshot)
         raise
 
 
@@ -609,12 +681,14 @@ def _cancelled_result(
     platform: str,
     extractor_used: str,
     t0: float,
+    output_files: list[Path] | None = None,
 ) -> DownloadResult:
     return DownloadResult(
         success=False,
         url=url,
         mode=mode,
         platform=platform,
+        output_files=list(output_files) if output_files else [],
         extractor_used=extractor_used,
         elapsed_seconds=time.monotonic() - t0,
         error_category="cancelled",
@@ -675,6 +749,7 @@ def probe_gallery(
                 )
                 ext_obj = gdl.extractor.find(url)
                 if ext_obj is not None:
+                    _apply_extractor_overrides(gdl, ext_obj, is_download=False)
                     ext_cat = str(getattr(ext_obj, "category", "") or "")
                     probe_loggers = [
                         logging.getLogger(n) for n in {ext_cat, "download", "gallery-dl"} if n
@@ -895,6 +970,7 @@ def download_gallery(
             max_selected_idx = max(parsed)
 
     saved_files: list[Path] = []
+    committed_files: list[Path] = []
     title_captured = ""
     extractor_used = "gallery-dl"
     last_error_msg: str | None = None
@@ -924,6 +1000,7 @@ def download_gallery(
                 _LOGGER.debug("Public Instagram album fast-path failed: %s", exc)
 
         # Tier 1: gallery-dl DownloadJob inside isolated staging_dir (never touches pre-existing user files)
+        tier1_partial_errors: list[str] = []
         try:
             gdl = _import_gallery_dl()
             use_subfolder = bool(request.allow_playlist and request.playlist_subfolder)
@@ -941,6 +1018,7 @@ def download_gallery(
                     )
                     ext_obj = gdl.extractor.find(url)
                     if ext_obj is not None:
+                        _apply_extractor_overrides(gdl, ext_obj, is_download=True)
                         ext_cat = str(getattr(ext_obj, "category", "") or "")
                         extractor_used = f"gallery-dl:{ext_cat or 'web'}"
                         log_cap = _GalleryLogCapture()
@@ -952,8 +1030,206 @@ def download_gallery(
                         used_stems: set[str] = set()
                         seen_count = 0
                         last_media_selected = True
+                        selected_total = len(selected_indices) if selected_indices else None
+                        current_item_label: list[str] = [""]
+                        current_item_idx: list[int] = [0]
+                        active_res_lock = threading.Lock()
+                        active_sessions: list[Any] = []
+                        active_responses: list[Any] = []
+                        job_done = threading.Event()
+
+                        def _job_sleep(seconds: float, reason: str = "wait") -> None:
+                            _cancellable_wait_seconds(
+                                float(seconds or 0.0),
+                                str(reason or "wait"),
+                                gdl=gdl,
+                                cancel_event=cancel_event,
+                                emit=_emit,
+                                item_label=current_item_label,
+                                item_idx=current_item_idx,
+                                item_total=selected_total,
+                            )
+
+                        def _job_wait(
+                            seconds: float | None = None,
+                            until: Any = None,
+                            adjust: float = 1.0,
+                            reason: str = "rate limit",
+                        ) -> None:
+                            if seconds:
+                                secs = float(seconds)
+                            elif until is not None:
+                                until_ts = (
+                                    until.timestamp()
+                                    if hasattr(until, "timestamp")
+                                    else float(until)
+                                )
+                                secs = until_ts - time.time()
+                            else:
+                                return
+                            secs += float(adjust or 0.0)
+                            if secs > 0.0:
+                                _job_sleep(secs, str(reason or "rate limit"))
+
+                        def _hook_session(sess: Any) -> None:
+                            if sess is None or getattr(sess, "_omnidl_hooked", False):
+                                return
+                            sess._omnidl_hooked = True
+                            with active_res_lock:
+                                active_sessions.append(sess)
+                            orig_req = getattr(sess, "request", None)
+                            if not callable(orig_req):
+                                return
+
+                            def _cancellable_req(*args: Any, **kwargs: Any) -> Any:
+                                if cancel_event is not None and cancel_event.is_set():
+                                    raise gdl.exception.TerminateExtraction()
+                                try:
+                                    resp = orig_req(*args, **kwargs)
+                                except Exception:
+                                    if cancel_event is not None and cancel_event.is_set():
+                                        raise gdl.exception.TerminateExtraction() from None
+                                    raise
+                                with active_res_lock:
+                                    active_responses.append(resp)
+                                if cancel_event is not None and cancel_event.is_set():
+                                    with contextlib.suppress(Exception):
+                                        resp.close()
+                                    raise gdl.exception.TerminateExtraction()
+                                return resp
+
+                            sess.request = _cancellable_req
+
+                        ext_obj.sleep = _job_sleep
+                        ext_obj.wait = _job_wait
+                        orig_ext_init = getattr(ext_obj, "initialize", None)
+                        if callable(orig_ext_init):
+
+                            def _wrapped_ext_init() -> None:
+                                orig_ext_init()
+                                _hook_session(getattr(ext_obj, "session", None))
+
+                            ext_obj.initialize = _wrapped_ext_init
+                        _hook_session(getattr(ext_obj, "session", None))
 
                         class _OmniDLGalleryJob(gdl.job.DownloadJob):
+                            def get_downloader(self, scheme: str) -> Any:
+                                dl = super().get_downloader(scheme)
+                                if (
+                                    dl is None
+                                    or getattr(dl, "_omnidl_hooked", False)
+                                    or not (hasattr(dl, "session") and hasattr(dl, "receive"))
+                                ):
+                                    return dl
+                                dl._omnidl_hooked = True
+                                _hook_session(getattr(dl, "session", None))
+
+                                last_retry_sleep: list[float] = [0.0]
+                                orig_retry = getattr(dl, "interval_retry", None)
+                                if callable(orig_retry):
+
+                                    def _cancellable_retry(tries: int) -> float:
+                                        secs = float(orig_retry(tries) or 0.0)
+                                        last_retry_sleep[0] = secs
+                                        _job_sleep(secs, "retry")
+                                        return 0.0
+
+                                    dl.interval_retry = _cancellable_retry
+
+                                orig_429 = getattr(dl, "interval_429", None)
+                                if callable(orig_429):
+
+                                    def _cancellable_429(tries: int) -> float:
+                                        secs = float(orig_429(tries) or 0.0)
+                                        extra = max(0.0, secs - last_retry_sleep[0])
+                                        last_retry_sleep[0] = 0.0
+                                        _job_sleep(extra, "site rate limit")
+                                        return 0.0
+
+                                    dl.interval_429 = _cancellable_429
+
+                                def _cancellable_receive(
+                                    fp: Any,
+                                    content: Any,
+                                    bytes_total: Any,
+                                    bytes_start: int,
+                                ) -> int:
+                                    rate_fn = getattr(dl, "rate", None)
+                                    rate = rate_fn() if callable(rate_fn) else None
+                                    write = fp.write
+                                    bytes_downloaded = 0
+                                    time_start = time.monotonic()
+                                    last_emit = 0.0
+                                    try:
+                                        total_int = int(bytes_total) if bytes_total else 0
+                                    except (TypeError, ValueError):
+                                        total_int = 0
+
+                                    try:
+                                        for data in content:
+                                            if cancel_event is not None and cancel_event.is_set():
+                                                raise gdl.exception.TerminateExtraction()
+                                            if not data:
+                                                continue
+                                            bytes_downloaded += len(data)
+                                            write(data)
+                                            now = time.monotonic()
+                                            elapsed = max(0.001, now - time_start)
+                                            if (now - last_emit) >= 0.12:
+                                                last_emit = now
+                                                speed = bytes_downloaded / elapsed
+                                                cur_total = bytes_start + bytes_downloaded
+                                                pct = (
+                                                    min(99.9, (cur_total / total_int) * 100.0)
+                                                    if total_int > 0
+                                                    else None
+                                                )
+                                                eta = (
+                                                    max(0.0, (total_int - cur_total) / speed)
+                                                    if total_int > 0 and speed > 0
+                                                    else None
+                                                )
+                                                _emit(
+                                                    ProgressEvent(
+                                                        status="downloading",
+                                                        percent=pct,
+                                                        downloaded_bytes=cur_total,
+                                                        total_bytes=total_int or None,
+                                                        speed_bytes_per_sec=speed,
+                                                        eta_seconds=eta,
+                                                        filename=current_item_label[0] or None,
+                                                        message=f"[{current_item_idx[0]}] Downloading media...",
+                                                        item_index=current_item_idx[0] or None,
+                                                        item_total=selected_total,
+                                                    )
+                                                )
+                                            if rate:
+                                                time_expected = bytes_downloaded / rate
+                                                if time_expected > elapsed:
+                                                    _job_sleep(
+                                                        time_expected - elapsed, "rate limit"
+                                                    )
+                                    except Exception:
+                                        if cancel_event is not None and cancel_event.is_set():
+                                            raise gdl.exception.TerminateExtraction() from None
+                                        raise
+
+                                    if cancel_event is not None and cancel_event.is_set():
+                                        raise gdl.exception.TerminateExtraction()
+                                    return bytes_downloaded
+
+                                dl.receive = _cancellable_receive
+                                dl._receive_rate = _cancellable_receive
+                                return dl
+
+                            def download(self, item_url: str) -> bool:
+                                if cancel_event is not None and cancel_event.is_set():
+                                    raise gdl.exception.TerminateExtraction()
+                                ok = super().download(item_url)
+                                if cancel_event is not None and cancel_event.is_set():
+                                    raise gdl.exception.TerminateExtraction()
+                                return ok
+
                             def handle_directory(self, kwdict: dict[str, Any]) -> None:
                                 nonlocal title_captured
                                 if cancel_event is not None and cancel_event.is_set():
@@ -1005,15 +1281,23 @@ def download_gallery(
                                     used_stems=used_stems,
                                 )
                                 kwdict["_omnidl_stem"] = clean_stem
+                                current_item_label[0] = clean_stem
+                                current_item_idx[0] = current_idx
 
                                 _emit(
                                     ProgressEvent(
                                         status="downloading",
+                                        percent=0.0,
                                         filename=clean_stem,
                                         message=f"[{current_idx}] Downloading media...",
                                         item_index=current_idx,
+                                        item_total=selected_total,
                                     )
                                 )
+                                if self.pathfmt and self.pathfmt.realdirectory:
+                                    Path(self.pathfmt.realdirectory).mkdir(
+                                        parents=True, exist_ok=True
+                                    )
                                 super().handle_url(item_url, kwdict)
 
                                 if cancel_event is not None and cancel_event.is_set():
@@ -1027,26 +1311,77 @@ def download_gallery(
                                             request.image_format,
                                             overwrite=True,
                                         )
+                                        if (
+                                            request.mode == DownloadMode.IMAGE
+                                            and final_path.suffix.lower() in IMAGE_EXTENSIONS
+                                        ):
+                                            final_path = commit_staged_file(
+                                                final_path,
+                                                out_dir,
+                                                staging_root=staging_dir,
+                                                overwrite=request.overwrite,
+                                            )
+                                            if final_path not in committed_files:
+                                                committed_files.append(final_path)
                                         if final_path not in saved_files:
                                             saved_files.append(final_path)
+
+                        def _cancel_watcher() -> None:
+                            while not job_done.is_set():
+                                if cancel_event is not None and cancel_event.wait(0.08):
+                                    with active_res_lock:
+                                        for resp in list(active_responses):
+                                            with contextlib.suppress(Exception):
+                                                raw = getattr(resp, "raw", None)
+                                                if raw is not None:
+                                                    raw.close()
+                                            with contextlib.suppress(Exception):
+                                                resp.close()
+                                        for sess in list(active_sessions):
+                                            with contextlib.suppress(Exception):
+                                                sess.close()
+                                    return
+
+                        watcher_thread: threading.Thread | None = None
+                        if cancel_event is not None:
+                            watcher_thread = threading.Thread(
+                                target=_cancel_watcher,
+                                name="omnidl-gdl-cancel-watcher",
+                                daemon=True,
+                            )
+                            watcher_thread.start()
 
                         try:
                             dl_job = _OmniDLGalleryJob(ext_obj)
                             dl_job.run()
                         except gdl.exception.TerminateExtraction:
-                            _cleanup_new_files(saved_files, existing_snapshot)
-                            return _cancelled_result(url, request.mode, platform, extractor_used, t0)
+                            uncommitted = [p for p in saved_files if p not in committed_files]
+                            _cleanup_new_files(uncommitted, existing_snapshot)
+                            return _cancelled_result(
+                                url,
+                                request.mode,
+                                platform,
+                                extractor_used,
+                                t0,
+                                output_files=committed_files,
+                            )
                         finally:
+                            job_done.set()
+                            if watcher_thread is not None:
+                                watcher_thread.join(timeout=0.5)
                             for lg in dl_loggers:
                                 lg.removeHandler(log_cap)
 
-                        if log_cap.errors and not saved_files:
-                            last_error_msg = log_cap.errors[-1]
+                        if log_cap.errors:
+                            if not saved_files:
+                                last_error_msg = log_cap.errors[-1]
+                            else:
+                                tier1_partial_errors = list(log_cap.errors[:20])
                 finally:
                     gdl.config.clear()
 
             if saved_files:
-                return _finalize_downloaded_files(
+                res = _finalize_downloaded_files(
                     saved_files,
                     request=request,
                     url=url,
@@ -1061,11 +1396,21 @@ def download_gallery(
                     dest_dir=out_dir,
                     staging_root=staging_dir,
                 )
+                if tier1_partial_errors and res.success:
+                    res.failed_items = tier1_partial_errors
+                    res.warning_message = (
+                        f"Saved {len(res.output_files)} file(s); "
+                        f"{len(tier1_partial_errors)} item(s) could not be downloaded."
+                    )
+                return res
         except MissingDependencyError:
             raise
         except DownloadCancelledError:
-            _cleanup_new_files(saved_files, existing_snapshot)
-            return _cancelled_result(url, request.mode, platform, extractor_used, t0)
+            uncommitted = [p for p in saved_files if p not in committed_files]
+            _cleanup_new_files(uncommitted, existing_snapshot)
+            return _cancelled_result(
+                url, request.mode, platform, extractor_used, t0, output_files=committed_files
+            )
         except Exception as exc:
             saved_files.clear()
             last_error_msg = str(exc)
@@ -1149,7 +1494,16 @@ def download_gallery(
                         image_format=request.image_format,
                         cancel_event=cancel_event,
                     )
-                    saved_files.append(saved_path)
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise DownloadCancelledError("Download cancelled by user.")
+                    committed_p = commit_staged_file(
+                        saved_path,
+                        out_dir,
+                        staging_root=staging_dir,
+                        overwrite=request.overwrite,
+                    )
+                    committed_files.append(committed_p)
+                    saved_files.append(committed_p)
 
                 if saved_files:
                     committed_imgs = [
@@ -1182,8 +1536,11 @@ def download_gallery(
                         elapsed_seconds=time.monotonic() - t0,
                     )
         except DownloadCancelledError:
-            _cleanup_new_files(saved_files, existing_snapshot)
-            return _cancelled_result(url, request.mode, platform, extractor_used, t0)
+            uncommitted = [p for p in saved_files if p not in committed_files]
+            _cleanup_new_files(uncommitted, existing_snapshot)
+            return _cancelled_result(
+                url, request.mode, platform, extractor_used, t0, output_files=committed_files
+            )
         except Exception as exc:
             if not last_error_msg:
                 last_error_msg = str(exc)

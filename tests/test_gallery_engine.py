@@ -1089,6 +1089,243 @@ def test_phase2_public_ig_cancel_cleanup_audio_only_guard_and_config_clearing(
     assert gallery_dl.config.get(("extractor",), "cookies") is None
 
 
+def test_gallery_dl_wikimedia_ua_cancellable_sleep_stream_progress_and_dead_pid_gc(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    import re
+    import time
+
+    import gallery_dl
+    from gallery_dl.downloader.http import HttpDownloader
+    from gallery_dl.extractor.common import Extractor
+    from gallery_dl.extractor.message import Message
+
+    from omnidl.gallery_engine import _apply_extractor_overrides
+    from omnidl.staging import cleanup_orphaned_staging_dirs
+
+    # 1. Wikimedia extractor gets a policy-compliant OmniDL User-Agent & polite download sleep
+    gallery_dl.config.clear()
+    try:
+        wiki_ext = gallery_dl.extractor.find("https://en.wikipedia.org/wiki/Sample_Test_Article")
+        assert wiki_ext is not None
+        _apply_extractor_overrides(gallery_dl, wiki_ext, is_download=True)
+        assert "OmniDL/" in wiki_ext.useragent
+        assert gallery_dl.config.get(("extractor", wiki_ext.category), "sleep") == 0.45
+    finally:
+        gallery_dl.config.clear()
+
+    # 2. Mid-sleep (simulated 60s 429 rate-limit wait) cancels in < 1.0s and cleans staging dir
+    class _SlowSleepExtractor(Extractor):
+        category = "sample_slow"
+        subcategory = "post"
+        pattern = re.compile(r"https://example\.com/slow/(\w+)")
+
+        def items(self):
+            yield (Message.Directory, "", {"username": "sample_user", "title": "Slow Gallery"})
+            self.sleep(60.0, "429 Too Many Requests")
+            yield (
+                Message.Url,
+                "https://example.com/slow1.jpg",
+                {"username": "sample_user", "extension": "jpg", "filename": "s1"},
+            )
+
+    monkeypatch.setattr(
+        gallery_dl.extractor, "find", lambda url: _SlowSleepExtractor.from_url(url)
+    )
+    cancel_sleep = threading.Event()
+    wait_events: list[str] = []
+
+    def _on_prog(ev: Any) -> None:
+        if ev.message:
+            wait_events.append(ev.message)
+        if "Waiting" in (ev.message or ""):
+            cancel_sleep.set()
+
+    out_sleep = tmp_path / "cancel_sleep"
+    t0 = time.monotonic()
+    res_sleep = download_gallery(
+        DownloadRequest(
+            url="https://example.com/slow/SampleSlow1",
+            mode=DownloadMode.IMAGE,
+            output_dir=out_sleep,
+        ),
+        on_progress=_on_prog,
+        cancel_event=cancel_sleep,
+    )
+    elapsed_sleep = time.monotonic() - t0
+    assert res_sleep.success is False
+    assert res_sleep.error_category == "cancelled"
+    assert elapsed_sleep < 2.0
+    assert any("Waiting" in m for m in wait_events)
+    assert not list(out_sleep.glob(".omnidl_tmp_*"))
+
+    # 3. Real HttpDownloader receive hook emits live byte progress and aborts mid-stream on Cancel
+    class _StreamExtractor(Extractor):
+        category = "sample_stream"
+        subcategory = "post"
+        pattern = re.compile(r"https://example\.com/stream/(\w+)")
+
+        def items(self):
+            yield (Message.Directory, "", {"username": "sample_user", "title": "Stream Gallery"})
+            yield (
+                Message.Url,
+                "https://example.com/big_photo.jpg",
+                {"username": "sample_user", "extension": "jpg", "filename": "big"},
+            )
+
+    class _FakeResp:
+        status_code = 200
+        reason = "OK"
+        headers = {"Content-Length": str(512 * 1024)}
+
+        class raw:  # noqa: N801
+            chunked = False
+
+            @staticmethod
+            def close() -> None:
+                return None
+
+        def iter_content(self, chunk_size: int = 32768):
+            for idx in range(16):
+                time.sleep(0.05)
+                yield b"A" * 32768
+                if idx == 4:
+                    cancel_stream.set()
+
+        def close(self) -> None:
+            return None
+
+    class _FakeHttpDownloader(HttpDownloader):
+        def __init__(self, job: Any) -> None:
+            super().__init__(job)
+            self.session.request = lambda *a, **kw: _FakeResp()  # type: ignore[method-assign]
+
+    cancel_stream = threading.Event()
+    stream_events: list[Any] = []
+    monkeypatch.setattr(
+        gallery_dl.extractor, "find", lambda url: _StreamExtractor.from_url(url)
+    )
+    monkeypatch.setattr(
+        gallery_dl.job.DownloadJob,
+        "get_downloader",
+        lambda self, scheme: _FakeHttpDownloader(self),
+    )
+
+    out_stream = tmp_path / "cancel_stream"
+    res_stream = download_gallery(
+        DownloadRequest(
+            url="https://example.com/stream/SampleStream1",
+            mode=DownloadMode.IMAGE,
+            output_dir=out_stream,
+        ),
+        on_progress=stream_events.append,
+        cancel_event=cancel_stream,
+    )
+    assert res_stream.success is False
+    assert res_stream.error_category == "cancelled"
+    assert any(
+        ev.percent is not None and 0.0 < ev.percent < 100.0 and ev.speed_bytes_per_sec
+        for ev in stream_events
+    )
+    assert not list(out_stream.glob(".omnidl_tmp_*"))
+
+    # 4. Dead-PID staging dir inside 1-level platform subfolder cleans after 5s (not 3600s)
+    plat_dir = tmp_path / "en.example.org"
+    dead_staging = plat_dir / ".omnidl_tmp_99999999_deadbeef"
+    live_staging = plat_dir / f".omnidl_tmp_{os.getpid()}_alive123"
+    dead_staging.mkdir(parents=True)
+    live_staging.mkdir(parents=True)
+    (dead_staging / "partial.jpg.part").write_bytes(b"partial")
+    old_ts = time.time() - 15.0
+    os.utime(dead_staging, (old_ts, old_ts))
+    os.utime(live_staging, (old_ts, old_ts))
+
+    removed = cleanup_orphaned_staging_dirs(tmp_path, max_age_seconds=3600.0)
+    assert removed == 1
+    assert not dead_staging.exists()
+    assert live_staging.exists()
+
+
+def test_gallery_per_item_commit_keeps_completed_photos_on_cancel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import re
+
+    import gallery_dl
+    from gallery_dl.extractor.common import Extractor
+    from gallery_dl.extractor.message import Message
+
+    class _ThreePhotoExtractor(Extractor):
+        category = "sample_multi"
+        subcategory = "post"
+        pattern = re.compile(r"https://example\.com/multi/(\w+)")
+
+        def items(self):
+            yield (Message.Directory, "", {"username": "sample_user", "title": "Multi Gallery"})
+            for i in range(1, 4):
+                yield (
+                    Message.Url,
+                    f"https://example.com/photo_{i}.jpg",
+                    {
+                        "username": "sample_user",
+                        "title": "Multi Gallery",
+                        "extension": "jpg",
+                        "filename": f"p{i}",
+                    },
+                )
+
+    cancel_ev = threading.Event()
+    calls = 0
+
+    class _CancelOnSecondDownloader:
+        def download(self, url: str, pathfmt: Any) -> bool:
+            nonlocal calls
+            calls += 1
+            pathfmt.build_path()
+            Path(pathfmt.realdirectory).mkdir(parents=True, exist_ok=True)
+            if calls == 2:
+                Path(pathfmt.temppath).write_bytes(b"partial-photo-2")
+                cancel_ev.set()
+                return False
+            Path(pathfmt.temppath).write_bytes(f"complete:{url}".encode())
+            return True
+
+    monkeypatch.setattr(
+        gallery_dl.extractor, "find", lambda url: _ThreePhotoExtractor.from_url(url)
+    )
+    monkeypatch.setattr(
+        gallery_dl.job.DownloadJob,
+        "get_downloader",
+        lambda self, scheme: _CancelOnSecondDownloader(),
+    )
+
+    out_dir = tmp_path / "keep_completed"
+    res = download_gallery(
+        DownloadRequest(
+            url="https://example.com/multi/SampleMulti1",
+            mode=DownloadMode.IMAGE,
+            output_dir=out_dir,
+            allow_playlist=True,
+            playlist_subfolder=True,
+        ),
+        cancel_event=cancel_ev,
+    )
+    assert res.success is False
+    assert res.error_category == "cancelled"
+    # Photo #1 completed cleanly -> MUST be preserved in out_dir/Multi Gallery/
+    assert len(res.output_files) == 1
+    assert res.output_files[0].is_file()
+    assert res.output_files[0].parent.name == "Multi Gallery"
+    assert res.output_files[0].read_bytes() == b"complete:https://example.com/photo_1.jpg"
+    # Photo #2 (partial) and staging dir MUST be discarded
+    saved_in_album = list((out_dir / "Multi Gallery").iterdir())
+    assert len(saved_in_album) == 1
+    assert not list(out_dir.glob(".omnidl_tmp_*"))
+
+
+
+
 
 
 
