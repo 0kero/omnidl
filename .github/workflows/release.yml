@@ -150,7 +150,7 @@ jobs:
           Get-Content "release_artifacts\SHA256SUMS.txt"
 
       - name: Upload workflow build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: omnidl-windows-release
           path: release_artifacts/*
