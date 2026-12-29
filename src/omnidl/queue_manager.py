@@ -210,15 +210,20 @@ class QueueManager:
         return added, rejected
 
     def remove(self, item_id: str) -> bool:
+        removed_cookie: Path | None = None
         with self._lock:
             for idx, item in enumerate(self._items):
                 if item.item_id == item_id:
                     if item.status == "running":
                         return False
+                    if item.request.auto_delete_cookies_file and item.request.cookies_file:
+                        removed_cookie = item.request.cookies_file
                     self._items.pop(idx)
                     break
             else:
                 return False
+        if removed_cookie is not None:
+            self._maybe_cleanup_deferred_cookie_file(removed_cookie)
         self._notify_change()
         return True
 
@@ -257,10 +262,20 @@ class QueueManager:
         return removed
 
     def clear_finished(self) -> int:
+        deferred_cookies: list[Path] = []
         with self._lock:
             before = len(self._items)
+            for it in self._items:
+                if (
+                    it.status not in ("pending", "running")
+                    and it.request.auto_delete_cookies_file
+                    and it.request.cookies_file is not None
+                ):
+                    deferred_cookies.append(it.request.cookies_file)
             self._items = [it for it in self._items if it.status in ("pending", "running")]
             removed = before - len(self._items)
+        for ck in deferred_cookies:
+            self._maybe_cleanup_deferred_cookie_file(ck)
         if removed:
             self._notify_change()
         return removed
@@ -338,6 +353,8 @@ class QueueManager:
             if not related:
                 return False
             if any(it.status in ("pending", "running", "failed", "cancelled") for it in related):
+                return False
+            if any(it.result is not None and bool(it.result.failed_items) for it in related):
                 return False
             if not any(it.status == "completed" for it in related):
                 return False

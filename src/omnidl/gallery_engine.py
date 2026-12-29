@@ -1067,6 +1067,7 @@ def download_gallery(
             _cleanup_new_files(saved_files, existing_snapshot)
             return _cancelled_result(url, request.mode, platform, extractor_used, t0)
         except Exception as exc:
+            saved_files.clear()
             last_error_msg = str(exc)
 
         # Tier 1b: If gallery-dl failed/returned 0 on a public Instagram /p/ post, try anonymous GraphQL
@@ -1091,7 +1092,19 @@ def download_gallery(
             except Exception:
                 pass
 
-        # Tier 2: Direct image URL or webpage OpenGraph image download inside staging_dir
+        # Tier 2: Direct image URL or webpage OpenGraph image download inside staging_dir (skip in Audio Only mode)
+        if request.mode == DownloadMode.AUDIO:
+            return DownloadResult(
+                success=False,
+                url=url,
+                mode=request.mode,
+                platform=platform,
+                elapsed_seconds=time.monotonic() - t0,
+                error_category="unavailable",
+                error_message=last_error_msg or f"No audio stream found on {platform}.",
+                suggestion="Verify the link contains a video/audio story and valid cookies are selected.",
+            )
+
         try:
             _emit(
                 ProgressEvent(

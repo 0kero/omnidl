@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from .logging_setup import redact_sensitive_text
 from .models import DownloadMode, DownloadRequest, DownloadResult
 from .updater import get_data_dir
 
@@ -141,7 +142,10 @@ class HistoryStore:
         paths_json = json.dumps([str(p) for p in result.output_files])
         size_bytes = _calc_files_size(result.output_files)
         fmt_summary = _summarize_format(request, result)
-        title = result.title or result.url
+        safe_url = redact_sensitive_text(result.url)
+        raw_err = result.error_message or result.warning_message
+        safe_err = redact_sensitive_text(raw_err) if raw_err else None
+        title = redact_sensitive_text(result.title or safe_url)
 
         with self._lock, self._connect(write=True) as conn:
             cur = conn.execute(
@@ -154,7 +158,7 @@ class HistoryStore:
                 """,
                 (
                     now_iso,
-                    result.url,
+                    safe_url,
                     title,
                     result.platform,
                     result.mode.value,
@@ -164,7 +168,7 @@ class HistoryStore:
                     size_bytes,
                     round(result.elapsed_seconds, 2),
                     result.extractor_used,
-                    result.error_message or result.warning_message,
+                    safe_err,
                 ),
             )
             return int(cur.lastrowid or 0)

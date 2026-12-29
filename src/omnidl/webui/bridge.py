@@ -85,8 +85,8 @@ class WebUIBridge:
         try:
             js = f"window.__omnidlEvent && window.__omnidlEvent({json.dumps(event_name)}, {json.dumps(data, ensure_ascii=False)})"
             win.evaluate_js(js)
-        except Exception:
-            pass
+        except Exception as exc:
+            _LOGGER.debug("WebUI _emit(%s) failed: %s", event_name, exc)
 
     def _log(self, message: str, level: str = "info") -> None:
         self._emit("log", {"message": message, "level": level})
@@ -315,17 +315,20 @@ class WebUIBridge:
     # ------------------------------------------------------------------
     # Single Download
     # ------------------------------------------------------------------
-    def _sanitize_bridge_cookies_delete(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Allow auto_delete_cookies_file ONLY for paths explicitly picked via browse_cookies_file()."""
-        if not payload.get("auto_delete_cookies_file") or not payload.get("cookies_file"):
-            return payload
+    def _sanitize_bridge_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Strip privileged fields (ffmpeg_location) and guard auto_delete_cookies_file from JS."""
+        cleaned = {k: v for k, v in payload.items() if k != "ffmpeg_location"}
+        if not cleaned.get("auto_delete_cookies_file") or not cleaned.get("cookies_file"):
+            return cleaned
         try:
-            norm = str(Path(str(payload["cookies_file"])).expanduser().resolve()).lower()
+            norm = str(Path(str(cleaned["cookies_file"])).expanduser().resolve()).lower()
         except OSError:
-            return {**payload, "auto_delete_cookies_file": False}
+            return {**cleaned, "auto_delete_cookies_file": False}
         if norm not in self._approved_cookies_files:
-            return {**payload, "auto_delete_cookies_file": False}
-        return payload
+            return {**cleaned, "auto_delete_cookies_file": False}
+        return cleaned
+
+    _sanitize_bridge_cookies_delete = _sanitize_bridge_payload
 
     def start_download(self, payload: dict[str, Any]) -> dict[str, Any]:
         updated_settings: dict[str, Any] | None = None
@@ -698,7 +701,7 @@ class WebUIBridge:
                     "ok": False,
                     "error": "A single download is currently running. Wait for it to finish or cancel it first.",
                 }
-        started = self._queue.start()
+            started = self._queue.start()
         if not started:
             return {"ok": False, "error": "No pending items in the queue."}
         return {"ok": True, **self._queue_snapshot()}
@@ -807,11 +810,14 @@ class WebUIBridge:
             self._installing_update = do_install
         try:
             res = self._service.check_updates(install_engine=do_install)
-            now_ts = time.time()
-            with contextlib.suppress(Exception):
-                self._service.update_settings(
-                    {"last_update_check_ts": now_ts, "last_app_update_check_ts": now_ts}
-                )
+            eng_err = isinstance(res.get("engine"), dict) and bool(res["engine"].get("error"))
+            app_err = isinstance(res.get("app"), dict) and bool(res["app"].get("error"))
+            if not (eng_err and app_err):
+                now_ts = time.time()
+                with contextlib.suppress(Exception):
+                    self._service.update_settings(
+                        {"last_update_check_ts": now_ts, "last_app_update_check_ts": now_ts}
+                    )
             return {"ok": True, **res, "app_info": self._service.get_app_info()}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}

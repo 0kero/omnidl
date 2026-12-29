@@ -296,6 +296,7 @@ def _fetch_polaris_logged_out_graphql(
                 headers=base_headers,
                 proxies=proxies,
                 timeout=timeout,
+                allow_redirects=False,
             )
             csrf = sess.cookies.get("csrftoken") or ""
             resp = sess.post(
@@ -318,9 +319,11 @@ def _fetch_polaris_logged_out_graphql(
                 },
                 proxies=proxies,
                 timeout=timeout,
+                allow_redirects=False,
             )
             if resp.status_code == 200:
-                parsed = json.loads(bytes(resp.content).decode("utf-8", errors="replace"))
+                raw_bytes = bytes(resp.content)[: 4 * 1024 * 1024]
+                parsed = json.loads(raw_bytes.decode("utf-8", errors="replace"))
                 if isinstance(parsed, dict):
                     return parsed
     except Exception as exc:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -11,6 +12,11 @@ from .format_selector import SubtitlePlan, resolve_smart_subtitles
 from .models import DownloadMode, DownloadRequest, ProgressEvent
 from .probe_service import SilentYtdlpLogger
 from .url_utils import parse_browser_cookie_spec
+
+_SUB_429_CONTEXT_RE = re.compile(
+    r"\b(?:subtitles?|captions?|timedtext)\b|tlang=|\.(?:vtt|srt|ttml)\b",
+    re.IGNORECASE,
+)
 
 
 def is_subtitle_error(err_text: str) -> bool:
@@ -27,9 +33,9 @@ def is_subtitle_error(err_text: str) -> bool:
         )
     ):
         return True
-    # Only treat HTTP 429 as subtitle-related when subtitle/caption context is present
-    return ("http error 429" in low or "too many requests" in low) and any(
-        tok in low for tok in ("sub", "caption", "timedtext", "tlang=", "vtt", "srt", "ttml")
+    # Only treat HTTP 429 as subtitle-related when explicit subtitle/caption context is present
+    return ("http error 429" in low or "too many requests" in low) and bool(
+        _SUB_429_CONTEXT_RE.search(low)
     )
 
 

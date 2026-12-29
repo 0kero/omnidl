@@ -109,7 +109,7 @@ def _write_uninstaller_script(install_dir: Path, start_lnk: Path, desktop_lnk: P
         'reg delete "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\OmniDL.exe" /f >nul 2>&1\r\n'
         "echo Removed shortcuts and Windows app registration.\r\n"
         'cd /d "%TEMP%"\r\n'
-        'start "" /min cmd /c "timeout /t 2 /nobreak >nul & rmdir /s /q "%OMNIDL_DIR%""\r\n'
+        'start "" /min cmd /v:on /c timeout /t 2 /nobreak ^>nul ^& rmdir /s /q "!OMNIDL_DIR!"\r\n'
         "exit /b 0\r\n"
     )
     with script_path.open("w", encoding="utf-8", newline="") as fh:

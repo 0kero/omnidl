@@ -9,7 +9,15 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .config import UserConfig, load_config, proxy_has_credentials, reset_config, save_config
+from .config import (
+    _CONFIG_LOCK,
+    UserConfig,
+    _coerce_bool,
+    load_config,
+    proxy_has_credentials,
+    reset_config,
+    save_config,
+)
 from .doctor import run_doctor
 from .engine import DownloadEngine, preflight_storage_check
 from .ffmpeg_resolver import resolve_and_expose_ffmpeg
@@ -221,124 +229,135 @@ class OmniDLService:
         return asdict(self._config)
 
     def update_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
-        cfg = load_config(self._config_path)
-        valid_fields = set(UserConfig.__dataclass_fields__.keys())
-        valid_themes = {"dark", "light"}
-        valid_palettes = {"indigo"}
-        valid_browsers = {"chrome", "edge", "firefox", "brave", "opera", "vivaldi", "chromium", "safari"}
-        valid_proxy_schemes = ("http://", "https://", "socks4://", "socks4a://", "socks5://", "socks5h://")
-        for key, value in patch.items():
-            if key not in valid_fields:
-                raise ValueError(f"Unknown setting '{key}'.")
-            if key == "output_dir":
-                clean_dir = str(value or "").strip()
-                if not clean_dir:
-                    raise ValueError("Output directory cannot be empty.")
-                value = clean_dir
-            elif key == "default_mode":
-                try:
-                    value = DownloadMode(str(value or "").strip().lower()).value
-                except ValueError as exc:
-                    raise ValueError(
-                        f"Invalid default mode '{value}'. Choose 'video', 'audio', or 'image'."
-                    ) from exc
-            elif key == "default_quality":
-                value = VideoQuality.parse(str(value or "")).value
-            elif key == "default_audio_format":
-                value = AudioFormat.parse(str(value or "")).value
-            elif key == "default_audio_bitrate":
-                raw_br = str(value or "").strip().lower().rstrip("k")
-                if raw_br in ("0", "vbr"):
-                    value = "0"
-                elif raw_br.isdigit() and 32 <= int(raw_br) <= 512:
-                    value = raw_br
-                else:
-                    raise ValueError(
-                        f"Invalid audio bitrate '{value}'. Choose '0' (VBR) or 32–512 kbps."
-                    )
-            elif key == "default_subtitle_langs":
-                value = normalize_subtitle_langs(value)
-            elif key in ("default_subtitles", "short_video_best_quality"):
-                value = bool(value)
-            elif key == "theme":
-                clean_theme = str(value or "").strip().lower()
-                if clean_theme not in valid_themes:
-                    raise ValueError(f"Invalid theme '{value}'. Choose 'dark' or 'light'.")
-                value = clean_theme
-            elif key == "palette":
-                clean_palette = str(value or "").strip().lower()
-                if clean_palette not in valid_palettes:
-                    raise ValueError(
-                        f"Invalid palette '{value}'. Only 'indigo' (Graphite Indigo) is supported."
-                    )
-                value = clean_palette
-            elif key == "concurrent_fragments":
-                try:
-                    n_frag = int(value)
-                except (TypeError, ValueError) as exc:
-                    raise ValueError("Concurrent fragments must be an integer between 1 and 16.") from exc
-                if not (1 <= n_frag <= 16):
-                    raise ValueError("Concurrent fragments must be between 1 and 16.")
-                value = n_frag
-            elif key == "default_rate_limit":
-                raw_rl = str(value).strip() if value is not None else ""
-                if raw_rl:
-                    parse_rate_limit(raw_rl)
-                    value = raw_rl
-                else:
-                    value = None
-            elif key == "default_proxy":
-                raw_proxy = str(value).strip() if value is not None else ""
-                if raw_proxy:
-                    if not raw_proxy.lower().startswith(valid_proxy_schemes):
+        bool_keys = {
+            "organize_by_platform",
+            "compat_mp4",
+            "embed_thumbnail",
+            "embed_metadata",
+            "auto_update_engine",
+            "check_app_updates",
+            "default_subtitles",
+            "short_video_best_quality",
+        }
+        with _CONFIG_LOCK:
+            cfg = load_config(self._config_path)
+            valid_fields = set(UserConfig.__dataclass_fields__.keys())
+            valid_themes = {"dark", "light"}
+            valid_palettes = {"indigo"}
+            valid_browsers = {"chrome", "edge", "firefox", "brave", "opera", "vivaldi", "chromium", "safari"}
+            valid_proxy_schemes = ("http://", "https://", "socks4://", "socks4a://", "socks5://", "socks5h://")
+            for key, value in patch.items():
+                if key not in valid_fields:
+                    raise ValueError(f"Unknown setting '{key}'.")
+                if key == "output_dir":
+                    clean_dir = str(value or "").strip()
+                    if not clean_dir:
+                        raise ValueError("Output directory cannot be empty.")
+                    value = clean_dir
+                elif key == "default_mode":
+                    try:
+                        value = DownloadMode(str(value or "").strip().lower()).value
+                    except ValueError as exc:
                         raise ValueError(
-                            "Proxy URL must start with http://, https://, socks4://, or socks5://."
-                        )
-                    if proxy_has_credentials(raw_proxy):
-                        raise ValueError(
-                            "Proxy credentials (user:pass@) cannot be saved in config.json for security. "
-                            "Use a local/unauthenticated proxy or pass --proxy per session."
-                        )
-                    value = raw_proxy
-                else:
-                    value = None
-            elif key == "cookies_from_browser":
-                raw_browser = str(value).strip() if value is not None else ""
-                low_browser = raw_browser.lower()
-                if low_browser in ("", "none", "off"):
-                    value = None
-                else:
-                    if ":" in raw_browser:
-                        base_browser, prof = raw_browser.split(":", 1)
-                        base_browser = base_browser.strip().lower()
-                        prof = prof.strip()
-                        normalized_browser = f"{base_browser}:{prof}" if prof else base_browser
+                            f"Invalid default mode '{value}'. Choose 'video', 'audio', or 'image'."
+                        ) from exc
+                elif key == "default_quality":
+                    value = VideoQuality.parse(str(value or "")).value
+                elif key == "default_audio_format":
+                    value = AudioFormat.parse(str(value or "")).value
+                elif key == "default_audio_bitrate":
+                    raw_br = str(value or "").strip().lower().rstrip("k")
+                    if raw_br in ("0", "vbr"):
+                        value = "0"
+                    elif raw_br.isdigit() and 32 <= int(raw_br) <= 512:
+                        value = raw_br
                     else:
-                        base_browser = low_browser
-                        normalized_browser = base_browser
-                    if base_browser not in valid_browsers:
-                        allowed = ", ".join(sorted(valid_browsers))
                         raise ValueError(
-                            f"Unsupported browser '{value}'. Choose from: {allowed}."
+                            f"Invalid audio bitrate '{value}'. Choose '0' (VBR) or 32–512 kbps."
                         )
-                    value = normalized_browser
-            elif key == "default_image_format":
-                value = ImageFormat.parse(str(value or "original")).value
-            elif key == "sponsorblock":
-                raw_sb = str(value).strip().lower() if value is not None else ""
-                if raw_sb in ("", "none", "off"):
-                    value = None
-                elif raw_sb in ("mark", "remove"):
-                    value = raw_sb
-                else:
-                    raise ValueError("SponsorBlock mode must be 'off', 'mark', or 'remove'.")
-            setattr(cfg, key, value)
-        save_config(cfg, self._config_path)
-        self._config = cfg
-        if "ffmpeg_location" in patch:
-            self._engine._custom_ffmpeg = cfg.ffmpeg_location
-            self._engine._cached_ffmpeg = None
-        return asdict(cfg)
+                elif key == "default_subtitle_langs":
+                    value = normalize_subtitle_langs(value)
+                elif key in bool_keys:
+                    value = _coerce_bool(value, bool(getattr(cfg, key)))
+                elif key == "theme":
+                    clean_theme = str(value or "").strip().lower()
+                    if clean_theme not in valid_themes:
+                        raise ValueError(f"Invalid theme '{value}'. Choose 'dark' or 'light'.")
+                    value = clean_theme
+                elif key == "palette":
+                    clean_palette = str(value or "").strip().lower()
+                    if clean_palette not in valid_palettes:
+                        raise ValueError(
+                            f"Invalid palette '{value}'. Only 'indigo' (Graphite Indigo) is supported."
+                        )
+                    value = clean_palette
+                elif key == "concurrent_fragments":
+                    try:
+                        n_frag = int(value)
+                    except (TypeError, ValueError) as exc:
+                        raise ValueError("Concurrent fragments must be an integer between 1 and 16.") from exc
+                    if not (1 <= n_frag <= 16):
+                        raise ValueError("Concurrent fragments must be between 1 and 16.")
+                    value = n_frag
+                elif key == "default_rate_limit":
+                    raw_rl = str(value).strip() if value is not None else ""
+                    if raw_rl:
+                        parse_rate_limit(raw_rl)
+                        value = raw_rl
+                    else:
+                        value = None
+                elif key == "default_proxy":
+                    raw_proxy = str(value).strip() if value is not None else ""
+                    if raw_proxy:
+                        if not raw_proxy.lower().startswith(valid_proxy_schemes):
+                            raise ValueError(
+                                "Proxy URL must start with http://, https://, socks4://, or socks5://."
+                            )
+                        if proxy_has_credentials(raw_proxy):
+                            raise ValueError(
+                                "Proxy credentials (user:pass@) cannot be saved in config.json for security. "
+                                "Use a local/unauthenticated proxy or pass --proxy per session."
+                            )
+                        value = raw_proxy
+                    else:
+                        value = None
+                elif key == "cookies_from_browser":
+                    raw_browser = str(value).strip() if value is not None else ""
+                    low_browser = raw_browser.lower()
+                    if low_browser in ("", "none", "off"):
+                        value = None
+                    else:
+                        if ":" in raw_browser:
+                            base_browser, prof = raw_browser.split(":", 1)
+                            base_browser = base_browser.strip().lower()
+                            prof = prof.strip()
+                            normalized_browser = f"{base_browser}:{prof}" if prof else base_browser
+                        else:
+                            base_browser = low_browser
+                            normalized_browser = base_browser
+                        if base_browser not in valid_browsers:
+                            allowed = ", ".join(sorted(valid_browsers))
+                            raise ValueError(
+                                f"Unsupported browser '{value}'. Choose from: {allowed}."
+                            )
+                        value = normalized_browser
+                elif key == "default_image_format":
+                    value = ImageFormat.parse(str(value or "original")).value
+                elif key == "sponsorblock":
+                    raw_sb = str(value).strip().lower() if value is not None else ""
+                    if raw_sb in ("", "none", "off"):
+                        value = None
+                    elif raw_sb in ("mark", "remove"):
+                        value = raw_sb
+                    else:
+                        raise ValueError("SponsorBlock mode must be 'off', 'mark', or 'remove'.")
+                setattr(cfg, key, value)
+            save_config(cfg, self._config_path)
+            self._config = cfg
+            if "ffmpeg_location" in patch:
+                self._engine._custom_ffmpeg = cfg.ffmpeg_location
+                self._engine._cached_ffmpeg = None
+            return asdict(cfg)
 
     def reset_settings(self) -> dict[str, Any]:
         cfg = reset_config(self._config_path)

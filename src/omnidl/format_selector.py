@@ -211,9 +211,8 @@ def build_format_selector(request: DownloadRequest, *, has_ffmpeg: bool) -> str:
 
     if request.compat_mp4:
         if max_h > 1080:
-            # YouTube has no H.264/avc1 above 1080p; do not cap 1440p/4K requests down to 1080p
+            # YouTube has no H.264/avc1 above 1080p; do not cap 1440p/4K VP9/AV1 streams down to 1080p
             return (
-                f"bestvideo[height<={max_h}][ext=mp4]+bestaudio[ext=m4a]/"
                 f"bestvideo[height<={max_h}]+bestaudio/"
                 f"best[height<={max_h}]/best"
             )
@@ -260,6 +259,7 @@ def build_ytdlp_options(
     *,
     progress_hooks: list[Any] | None = None,
     postprocessor_hooks: list[Any] | None = None,
+    post_hooks: list[Any] | None = None,
     logger: Any | None = None,
     impersonate_target: Any | None = None,
     staging_dir: Path | None = None,
@@ -275,17 +275,17 @@ def build_ytdlp_options(
         template = _validate_filename_template(request.filename_template)
     elif request.allow_playlist and request.playlist_subfolder:
         template = (
-            f"%(playlist_title,playlist_id|Playlist).80B/"
-            f"%(playlist_index,autonumber)02d - %(title).120B{id_tag}{quality_tag}.%(ext)s"
+            f"%(playlist_title,playlist_id|Playlist).60B/"
+            f"%(playlist_index,autonumber)02d - %(title).90B{id_tag}{quality_tag}.%(ext)s"
         )
     elif request.allow_playlist:
-        template = f"%(playlist_index,autonumber)02d - %(title).120B{id_tag}{quality_tag}.%(ext)s"
+        template = f"%(playlist_index,autonumber)02d - %(title).95B{id_tag}{quality_tag}.%(ext)s"
     elif request.clip is not None:
         s_tag = _clip_filename_tag(request.clip.start)
         e_tag = _clip_filename_tag(request.clip.end)
-        template = f"%(title).120B{id_tag}{quality_tag} ({s_tag}-{e_tag}).%(ext)s"
+        template = f"%(title).95B{id_tag}{quality_tag} ({s_tag}-{e_tag}).%(ext)s"
     else:
-        template = f"%(title).140B{id_tag}{quality_tag}.%(ext)s"
+        template = f"%(title).110B{id_tag}{quality_tag}.%(ext)s"
     outtmpl = str(output_dir / template)
 
     opts: dict[str, Any] = {
@@ -358,8 +358,12 @@ def build_ytdlp_options(
                 }
             )
 
-    # SponsorBlock (YouTube) MUST run BEFORE FFmpegMetadata / FFmpegEmbedSubtitle / EmbedThumbnail
-    # so ModifyChapters populates info['chapters'] before FFmpegMetadata writes them into the file!
+    # In SponsorBlock 'remove' mode, embed subtitles BEFORE cutting sponsor segments so subtitle
+    # timing stays aligned; in 'mark' mode, run SponsorBlock/ModifyChapters BEFORE FFmpegMetadata
+    # so SponsorBlock chapter markers are written into the MP4/MKV file.
+    if request.mode == DownloadMode.VIDEO and has_ffmpeg and request.subtitles and request.sponsorblock == "remove":
+        postprocessors.append({"key": "FFmpegEmbedSubtitle"})
+
     if has_ffmpeg and request.sponsorblock in ("mark", "remove"):
         categories = ["sponsor", "selfpromo", "interaction", "intro", "outro"]
         postprocessors.append({"key": "SponsorBlock", "categories": categories})
@@ -373,7 +377,7 @@ def build_ytdlp_options(
         )
 
     if request.mode == DownloadMode.VIDEO:
-        if has_ffmpeg and request.subtitles:
+        if has_ffmpeg and request.subtitles and request.sponsorblock != "remove":
             postprocessors.append({"key": "FFmpegEmbedSubtitle"})
         if has_ffmpeg and (request.embed_metadata or request.sponsorblock == "mark"):
             postprocessors.append(
@@ -421,6 +425,8 @@ def build_ytdlp_options(
         opts["progress_hooks"] = progress_hooks
     if postprocessor_hooks:
         opts["postprocessor_hooks"] = postprocessor_hooks
+    if post_hooks:
+        opts["post_hooks"] = post_hooks
     if logger is not None:
         opts["logger"] = logger
 

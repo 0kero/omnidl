@@ -174,12 +174,23 @@
       );
       if (hit) addTrack(hit, "auto-tr");
     }
+    const baseTracks = tracks.slice(0, 18);
     if (state.videoSelectedSubLangs) {
+      const baseSeen = new Set(baseTracks.map((t) => String(t.code).toLowerCase()));
       for (const chosen of state.videoSelectedSubLangs) {
-        if (allAuto.includes(chosen)) addTrack(chosen, "auto-tr");
+        const low = String(chosen).toLowerCase();
+        if (low && !baseSeen.has(low)) {
+          const kind = manual.includes(chosen)
+            ? "manual"
+            : nativeAuto.includes(chosen)
+              ? "auto"
+              : "auto-tr";
+          baseSeen.add(low);
+          baseTracks.push({ code: chosen, kind });
+        }
       }
     }
-    return tracks.slice(0, 18);
+    return baseTracks;
   }
 
   function matchPreferredAgainstVideo(info) {
@@ -533,7 +544,10 @@
     }
 
     App.updateClipAvailability();
-    state.videoSelectedSubLangs = null;
+    // Preserve user-picked subtitle languages (e.g. Auto-Translate) when re-inspecting the same URL (e.g. after selecting cookies)
+    if (isNewUrl || state.videoSelectedSubLangs === null) {
+      state.videoSelectedSubLangs = null;
+    }
     renderVideoSubtitlesBar();
 
     if (!res.from_cache) {

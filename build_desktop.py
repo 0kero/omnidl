@@ -49,8 +49,9 @@ def _ensure_ffmpeg_binaries() -> tuple[Path, Path | None]:
     if (
         info.available
         and info.ffmpeg_path is not None
+        and info.ffprobe_path is not None
         and not _is_shim_binary(info.ffmpeg_path)
-        and (info.ffprobe_path is None or not _is_shim_binary(info.ffprobe_path))
+        and not _is_shim_binary(info.ffprobe_path)
     ):
         return info.ffmpeg_path, info.ffprobe_path
 
@@ -181,29 +182,36 @@ def _bundle_ffmpeg(ffmpeg_path: Path, ffprobe_path: Path | None) -> None:
 
 
 def _bundle_deno() -> Path | None:
-    """Bundle deno.exe into dist/OmniDL/bin/ for full YouTube EJS support on clean Windows PCs."""
+    """Bundle pinned, SHA-256 verified deno.exe into dist/OmniDL/bin/ for YouTube EJS support."""
     sys.path.insert(0, str(SRC))
     from omnidl.js_runtime import download_windows_deno_binary, resolve_js_runtime
 
     bin_dir = DIST_APP / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
+    dest = bin_dir / "deno.exe"
+
+    # Prefer pinned, SHA-256 verified official Deno binary first (never copy unverified PATH shims)
+    try:
+        cached = download_windows_deno_binary(ROOT / "build" / "deno_cache")
+        if not _is_shim_binary(cached):
+            shutil.copy2(cached, dest)
+            print(f"Bundled pinned deno.exe (SHA-256 verified) -> {dest}")
+            return dest
+    except Exception as exc:
+        print(f"Note: Pinned Deno download/cache unavailable ({exc}); checking local non-shim Deno...")
 
     existing = resolve_js_runtime()
-    if existing.available and existing.name == "deno" and existing.path is not None:
-        dest = bin_dir / "deno.exe"
+    if (
+        existing.available
+        and existing.name == "deno"
+        and existing.path is not None
+        and not _is_shim_binary(existing.path)
+    ):
         shutil.copy2(existing.path, dest)
         print(f"Bundled deno.exe ({existing.source}) -> {dest}")
         return dest
 
-    try:
-        cached = download_windows_deno_binary(ROOT / "build" / "deno_cache")
-        dest = bin_dir / "deno.exe"
-        shutil.copy2(cached, dest)
-        print(f"Bundled deno.exe (downloaded official release) -> {dest}")
-        return dest
-    except Exception as exc:
-        print(f"Warning: Could not bundle deno.exe ({exc}). YouTube EJS will rely on system Deno/Node.")
-        return None
+    raise RuntimeError("Could not bundle a verified non-shim deno.exe binary.")
 
 
 def _bundle_licenses() -> None:
@@ -278,16 +286,17 @@ def create_shortcuts(exe_path: Path, *, include_start_menu: bool = True) -> list
     icon_for_shortcut = icon_in_bundle if icon_in_bundle.is_file() else exe_path
     created: list[Path] = []
 
-    # Resolve real Windows Desktop path (handles OneDrive redirected Desktops cleanly!)
+    # Resolve real Windows Desktop path (UTF-8 safe for Arabic/Unicode usernames & OneDrive Desktops)
     desktop_dir = Path(
         subprocess.check_output(
             [
                 "powershell",
                 "-NoProfile",
                 "-Command",
-                "[Environment]::GetFolderPath('Desktop')",
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; [Environment]::GetFolderPath('Desktop')",
             ],
             text=True,
+            encoding="utf-8",
         ).strip()
     )
     desktop_lnk = desktop_dir / "OmniDL.lnk"
@@ -306,9 +315,10 @@ def create_shortcuts(exe_path: Path, *, include_start_menu: bool = True) -> list
                     "powershell",
                     "-NoProfile",
                     "-Command",
-                    "[Environment]::GetFolderPath('Programs')",
+                    "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; [Environment]::GetFolderPath('Programs')",
                 ],
                 text=True,
+                encoding="utf-8",
             ).strip()
         )
         start_lnk = start_dir / "OmniDL.lnk"

@@ -69,11 +69,15 @@ def main() -> int:
         return 0
     except Exception:
         tb = traceback.format_exc()
+        safe_tb = tb
         with contextlib.suppress(Exception):
             import logging
 
-            logging.getLogger("omnidl").critical("Fatal startup error:\n%s", tb)
-        _show_fatal_dialog(f"OmniDL failed to start:\n\n{tb}")
+            from omnidl.logging_setup import redact_sensitive_text
+
+            safe_tb = redact_sensitive_text(tb)
+            logging.getLogger("omnidl").critical("Fatal startup error:\n%s", safe_tb)
+        _show_fatal_dialog(f"OmniDL failed to start:\n\n{safe_tb}")
         return 1
 
 

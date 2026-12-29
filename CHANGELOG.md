@@ -2,6 +2,25 @@
 
 All notable changes to **OmniDL** are documented in this file.
 
+## [3.6.1] — 2026-12-29 (Critical WebView2 CSP & Single-Instance Repaint Fix, Staging/GIF/Proxy Hardening)
+### Fixed (Critical & High)
+- **Edge WebView2 CSP Compatibility (`index.html`, `webui/bridge.py`)**: Added `'unsafe-eval'` to `script-src` so `pywebview 6.2.1` (`new Function` API binding and `evaluate_js`) operates cleanly on all Edge WebView2 builds, and logged `_emit()` failures at debug level.
+- **Single-Instance Blank Window Fix (`webui/helpers.py`, `webui/app.py`)**: Updated `focus_existing_window()` to check `IsIconic` before calling `SW_RESTORE` (preventing maximized Edge WebView2 windows from going blank until manually resized), match by `"OmniDL"` title prefix, force `RedrawWindow`, clean orphaned staging directories on `omnidl gui` startup, and catch Edge WebView2 Runtime errors in the fallback branch.
+- **Staging & Playlist Hardening (`staging.py`, `ytdlp_runner.py`, `probe_service.py`, `format_selector.py`)**:
+  - Fixed `_STAGING_ID_RE` to strip YouTube IDs starting with `_` or containing `__`, and stripped `__oid_...__` from live progress filenames.
+  - Moved per-playlist-item commit from `_progress_hook` into yt-dlp `post_hooks` so MP4 transcoding never blocks open HTTP sockets for the next playlist item.
+  - Collected `requested_subtitles` sidecar `.vtt`/`.srt` files in `extract_output_paths`, avoided misclassifying `--archive`-skipped playlist entries as failures, shortened staging template byte caps for `MAX_PATH` safety, and checked live PIDs before cleaning orphaned staging dirs (including platform subfolders).
+- **Animated GIF→WebP, HDR, SponsorBlock & Auto-Translate UX (`web_image_fallback.py`, `media_processor.py`, `format_selector.py`, `subtitle_service.py`, `app.js`, `tabs_ui.js`)**:
+  - Skipped `ImageOps.exif_transpose()` for multi-frame animations so GIF→WebP preserves all animation frames.
+  - Added `bt709` color metadata on HDR→SDR transcodes, aligned `SponsorBlock="remove"` subtitle embedding before cutting segments, relaxed `compat_mp4` >1080p format selector for VP9/AV1 4K, and tightened `is_subtitle_error` (`\bsubtitles?\b`).
+  - Preserved user-picked Auto-Translate subtitles across same-URL cookie re-inspects, stopped slicing off selected subtitle chips at 18, added amber `Cookies Tip` banner for anonymous Auto-Translate subtitles, and fixed `gallery-dl` update labels & install toasts.
+- **Security, Privacy, HTTP Proxy & Packaging (`http_client.py`, `windows_installer.py`, `webui/bridge.py`, `engine.py`, `instagram_public.py`, `errors.py`, `history.py`, `logging_setup.py`, `desktop_entry.py`, `config.py`, `service.py`, `queue_manager.py`, `updater.py`, `build_desktop.py`, `installer/omnidl.iss`, `THIRD_PARTY_LICENSES.txt`)**:
+  - Restored default OS/environment proxy support (`ProxyHandler()`) when `proxy=None` and blocked CGNAT/non-global IPs (`not ip.is_global`) in `http_client.py`.
+  - Hardened `uninstall_omnidl.cmd` delayed expansion (`cmd /v:on` + `!OMNIDL_DIR!`) for paths with `&`/`|`/`^`/spaces.
+  - Stripped `ffmpeg_location` from `start_download`/`queue_add`/`queue_add_bulk`, validated fallback URLs before `yt-dlp`, added `allow_redirects=False` + 4 MiB cap on `curl_cffi` Instagram calls, redacted secrets in `errors.py`/`history.py`/`desktop_entry.py`/single-quoted logs, locked `service.update_settings()` Read-Modify-Write + `_coerce_bool`, prevented `QueueManager` from deleting `cookies.txt` on partial failures, added `_UPDATE_LOCK` + file-count cap + `gallery-dl` staleness check + `default_proxy` in `updater.py`, enforced pinned SHA-256 `deno.exe` + `ffprobe.exe` shim checks and UTF-8 shortcut resolution in `build_desktop.py`, and added `[InstallDelete]` for `{app}\_internal` in `omnidl.iss`.
+
+---
+
 ## [3.6.0] — 2026-12-29 (Staging Workdir Architecture, Deep Security & Concurrency Hardening, GPL-2.0-only)
 ### Architecture & Data-Safety
 - **Per-Download Isolated Staging Workdir (`staging.py`, `ytdlp_runner.py`, `gallery_engine.py`, `engine.py`)**: Every download executes inside `<output_dir>/.omnidl_tmp_<pid>_<nonce>/` with unique internal ID tags and atomically commits completed files to `output_dir` with clean, non-clobbering filenames (`Title.ext`, `Title (02).ext`) and Windows `MAX_PATH` length clamping. Cancelling mid-download or mid-playlist discards only uncommitted partial files while preserving all pre-existing user files and already-completed playlist items; stale staging folders are automatically cleaned up on startup.
@@ -220,6 +239,8 @@ All notable changes to **OmniDL** are documented in this file.
 - Spotify Track/Album/Public Playlist metadata matching + Mutagen tagging, and Instagram photo/carousel fallback via `curl-cffi`.
 - Standalone Windows Desktop executable (`OmniDL.exe`) with bundled FFmpeg/FFprobe and Arabic keyboard `Ctrl+A/C/V/X/Z` shortcut fix.
 
+[3.6.1]: https://github.com/0kero/omnidl/compare/v3.6.0...v3.6.1
+[3.6.0]: https://github.com/0kero/omnidl/compare/v3.5.0...v3.6.0
 [3.5.0]: https://github.com/0kero/omnidl/compare/v3.2.0...v3.5.0
 [3.2.0]: https://github.com/0kero/omnidl/compare/v3.1.0...v3.2.0
 [3.1.1]: https://github.com/0kero/omnidl/commit/9ae9ca9

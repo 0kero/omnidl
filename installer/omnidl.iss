@@ -1,6 +1,6 @@
 ; Inno Setup 6 Installer Script for OmniDL (Per-User Windows Installation, No Admin Required)
 #ifndef MyAppVersion
-  #define MyAppVersion "3.6.0"
+  #define MyAppVersion "3.6.1"
 #endif
 
 [Setup]
@@ -37,6 +37,9 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
+
+[InstallDelete]
+Type: filesandordirs; Name: "{app}\_internal"
 
 [Files]
 Source: "..\dist\OmniDL\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

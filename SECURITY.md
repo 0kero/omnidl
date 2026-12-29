@@ -20,8 +20,8 @@ OmniDL is designed to run **100% locally** on your machine:
 Every automated GitHub Release includes a `SHA256SUMS.txt` file. On Windows PowerShell, verify your download with:
 
 ```powershell
-Get-FileHash .\OmniDL-v3.6.0-Setup.exe -Algorithm SHA256
-Get-FileHash .\OmniDL-v3.6.0-Windows.zip -Algorithm SHA256
+Get-FileHash .\OmniDL-v3.6.1-Setup.exe -Algorithm SHA256
+Get-FileHash .\OmniDL-v3.6.1-Windows.zip -Algorithm SHA256
 ```
 
 ## Reporting a Vulnerability

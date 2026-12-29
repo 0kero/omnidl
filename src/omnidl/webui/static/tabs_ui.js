@@ -261,7 +261,6 @@
         ? s.default_subtitle_langs.map((c) => String(c).trim().toLowerCase()).filter(Boolean)
         : ["en", "ar"];
     renderSettingsSubLangChips();
-    if (App.renderVideoSubtitlesBar) App.renderVideoSubtitlesBar();
     $("setFragments").value = String(s.concurrent_fragments || 4);
     $("setRateLimit").value = s.default_rate_limit || "";
     $("setProxy").value = s.default_proxy || "";
@@ -272,6 +271,7 @@
     } else if (!state.cookiesFile) {
       $("cookiesSelect").value = "none";
     }
+    if (App.renderVideoSubtitlesBar) App.renderVideoSubtitlesBar();
   }
 
   function hydrateAppInfo(app) {
@@ -349,8 +349,19 @@
 
     const bannerLines = [];
     if (!installEngine && eng.update_available) {
-      const latest = eng.latest_version ? `v${eng.latest_version}` : "latest";
-      bannerLines.push(`Engine update available (yt-dlp ${latest}).`);
+      const parts = [];
+      if (eng.latest_version && eng.latest_version !== eng.current_version) {
+        parts.push(`yt-dlp v${eng.latest_version}`);
+      }
+      if (
+        eng.gallery_dl_latest &&
+        eng.gallery_dl_latest !== "unknown" &&
+        eng.gallery_dl_latest !== eng.gallery_dl_current
+      ) {
+        parts.push(`gallery-dl v${eng.gallery_dl_latest}`);
+      }
+      const label = parts.length ? parts.join(" & ") : "latest engine";
+      bannerLines.push(`Engine update available (${label}).`);
       if (installBtn) {
         installBtn.classList.remove("hidden");
         installBtn.onclick = () => runUpdateCheck(true, true);
@@ -374,6 +385,9 @@
       $("updateBanner").classList.remove("hidden");
       $("updateBannerText").textContent = msg;
       showToast(msg, "warn");
+      if (installEngine && manual && eng.message) {
+        showToast(eng.message, eng.success === false ? "err" : "ok");
+      }
     } else {
       $("updateBanner").classList.add("hidden");
       if (manual) {

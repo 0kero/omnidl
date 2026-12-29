@@ -20,7 +20,7 @@ from platformdirs import user_config_dir
 from .models import AudioFormat, DownloadMode, ImageFormat, VideoQuality, default_downloads_dir
 
 _LOGGER = logging.getLogger("omnidl.config")
-_CONFIG_LOCK = threading.Lock()
+_CONFIG_LOCK = threading.RLock()
 
 
 def proxy_has_credentials(proxy: str | None) -> bool:

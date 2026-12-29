@@ -90,6 +90,11 @@ def extract_output_paths(info: Any) -> list[Path]:
             if isinstance(dl, dict):
                 _add(dl.get("filepath") or dl.get("_filename"))
         _add(node.get("filepath") or node.get("_filename"))
+        req_subs = node.get("requested_subtitles")
+        if isinstance(req_subs, dict):
+            for sub in req_subs.values():
+                if isinstance(sub, dict):
+                    _add(sub.get("filepath"))
         for entry in node.get("entries") or []:
             _walk(entry)
 

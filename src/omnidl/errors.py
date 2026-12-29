@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 
+from .logging_setup import redact_sensitive_text
+
 _DRM_WORD_RE = re.compile(r"\bdrm\b")
 _LOGIN_PHRASE_RE = re.compile(r"\blog\s+in\b")
 
@@ -77,7 +79,7 @@ def classify_error(exc: Exception | str) -> OmniDLError:
     if isinstance(exc, OmniDLError):
         return exc
 
-    raw = str(exc).strip() or exc.__class__.__name__
+    raw = redact_sensitive_text(str(exc).strip() or exc.__class__.__name__)
     lower = raw.lower()
     orig = exc if isinstance(exc, Exception) else None
 

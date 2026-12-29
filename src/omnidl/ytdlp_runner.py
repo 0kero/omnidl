@@ -17,7 +17,12 @@ from .format_selector import SubtitlePlan, build_ytdlp_options
 from .media_processor import ensure_whatsapp_compatible_mp4, normalize_clipped_container
 from .models import DownloadMode, DownloadRequest, DownloadResult, ProgressEvent
 from .probe_service import SilentYtdlpLogger, extract_output_paths
-from .staging import cleanup_staging_dir, commit_staged_file, create_staging_dir
+from .staging import (
+    cleanup_staging_dir,
+    commit_staged_file,
+    create_staging_dir,
+    strip_staging_id_tag,
+)
 from .subtitle_service import is_subtitle_error, prepare_smart_subtitles
 from .url_utils import has_playlist_context, to_canonical_playlist_url
 from .web_image_fallback import snapshot_existing_files
@@ -44,8 +49,6 @@ def run_ytdlp_download(
     captured_files: list[Path] = []
     committed_files: list[Path] = []
     committed_sources: set[str] = set()
-    pending_item_files: list[Path] = []
-    current_pl_idx: int | None = None
     tracked_stems: set[tuple[Path, str]] = set()
     tracked_paths: set[Path] = set()
     logger = SilentYtdlpLogger()
@@ -181,7 +184,6 @@ def run_ytdlp_download(
                 pass
 
     def _progress_hook(d: dict[str, Any]) -> None:
-        nonlocal current_pl_idx
         filename = d.get("filename")
         tmpfilename = d.get("tmpfilename")
         _track_file(filename)
@@ -196,22 +198,6 @@ def run_ytdlp_download(
         status = d.get("status", "")
         pl_idx = info_dict.get("playlist_index")
         pl_total = info_dict.get("n_entries") or info_dict.get("playlist_count")
-
-        # When playlist moves to a new entry, commit completed previous entry immediately
-        # so mid-playlist Cancel preserves already-completed items!
-        if (
-            effective_allow_playlist
-            and isinstance(pl_idx, int)
-            and current_pl_idx is not None
-            and pl_idx != current_pl_idx
-            and pending_item_files
-        ):
-            to_commit = [p for p in pending_item_files if p.is_file()]
-            pending_item_files.clear()
-            if to_commit:
-                _finalize_and_commit_item(to_commit)
-        if isinstance(pl_idx, int):
-            current_pl_idx = pl_idx
 
         item_prefix = (
             f"[{pl_idx}/{pl_total}] "
@@ -229,7 +215,7 @@ def run_ytdlp_download(
                 and total > 0
             ):
                 pct = min(100.0, (downloaded / total) * 100.0)
-            fname = Path(filename).name if filename else None
+            fname = strip_staging_id_tag(Path(filename).name) if filename else None
             on_progress(
                 ProgressEvent(
                     status="downloading",
@@ -249,12 +235,9 @@ def run_ytdlp_download(
         elif status == "finished":
             if filename:
                 p = Path(filename)
-                if p.exists():
-                    if p not in captured_files:
-                        captured_files.append(p)
-                    if effective_allow_playlist and p not in pending_item_files:
-                        pending_item_files.append(p)
-            fname = Path(filename).name if filename else None
+                if p.exists() and p not in captured_files:
+                    captured_files.append(p)
+            fname = strip_staging_id_tag(Path(filename).name) if filename else None
             on_progress(
                 ProgressEvent(
                     status="postprocessing",
@@ -265,6 +248,17 @@ def run_ytdlp_download(
                     item_total=pl_total if isinstance(pl_total, int) else None,
                 )
             )
+
+    def _post_hook(filepath: str) -> None:
+        """Runs AFTER all postprocessors for playlist item N complete and BEFORE item N+1 opens a socket."""
+        if not effective_allow_playlist or not filepath:
+            return
+        if cancel_event is not None and cancel_event.is_set():
+            raise DownloadCancelledError("Download cancelled by user.")
+        p = Path(filepath)
+        _track_file(filepath)
+        if p.is_file():
+            _finalize_and_commit_item([p])
 
     def _postprocessor_hook(d: dict[str, Any]) -> None:
         info_dict = d.get("info_dict") or {}
@@ -280,10 +274,8 @@ def run_ytdlp_download(
         status = d.get("status")
         if status == "finished" and filepath:
             p = Path(filepath)
-            if p.exists():
+            if p.exists() and p not in captured_files:
                 captured_files.append(p)
-                if effective_allow_playlist and p not in pending_item_files:
-                    pending_item_files.append(p)
         elif status == "started":
             pp_name = d.get("postprocessor") or "Postprocessor"
             on_progress(
@@ -300,6 +292,7 @@ def run_ytdlp_download(
             ffmpeg_info,
             progress_hooks=[_progress_hook],
             postprocessor_hooks=[_postprocessor_hook],
+            post_hooks=[_post_hook],
             logger=logger,
             impersonate_target=impersonate_target,
             staging_dir=staging_dir,
@@ -394,28 +387,50 @@ def run_ytdlp_download(
         if cancel_event is not None and cancel_event.is_set():
             raise DownloadCancelledError("Download cancelled by user.")
 
-        # Detect partial playlist failures instead of hiding them silently
+        # Detect partial playlist failures without misclassifying download_archive-skipped entries as failures
         failed_items: list[str] = []
         warning_message: str | None = _subtitle_warning
+        all_archived_skipped = False
         if effective_allow_playlist and isinstance(info, dict):
             entries = info.get("entries")
             if isinstance(entries, list):
                 missing_count = sum(1 for e in entries if e is None)
                 if missing_count > 0:
-                    failed_items = [
-                        f"Playlist item #{i} (unavailable/failed)"
-                        for i, e in enumerate(entries, start=1)
-                        if e is None
-                    ]
-                    pl_warn = (
-                        f"Downloaded {len(files)} of {len(entries)} playlist items "
-                        f"({missing_count} failed or unavailable)."
-                    )
-                    warning_message = f"{pl_warn} {warning_message}".strip() if warning_message else pl_warn
+                    if effective_request.archive_file is not None and not logger.errors:
+                        if not files and missing_count == len(entries):
+                            all_archived_skipped = True
+                    else:
+                        failed_items = [
+                            f"Playlist item #{i} (unavailable/failed)"
+                            for i, e in enumerate(entries, start=1)
+                            if e is None
+                        ]
+                        pl_warn = (
+                            f"Downloaded {len(files)} of {len(entries)} playlist items "
+                            f"({missing_count} failed or unavailable)."
+                        )
+                        warning_message = f"{pl_warn} {warning_message}".strip() if warning_message else pl_warn
             elif logger.errors and files:
                 failed_items = list(logger.errors[:10])
                 pl_warn = f"Playlist completed with {len(logger.errors)} item error(s)."
                 warning_message = f"{pl_warn} {warning_message}".strip() if warning_message else pl_warn
+
+        if all_archived_skipped:
+            on_progress(
+                ProgressEvent(
+                    status="finished", percent=100.0, message="All playlist items already in archive (skipped)."
+                )
+            )
+            return DownloadResult(
+                success=True,
+                url=url,
+                mode=request.mode,
+                platform=platform,
+                title=str(info.get("title") or "") or None,
+                extractor_used="yt-dlp",
+                elapsed_seconds=time.monotonic() - started,
+                skipped=True,
+            )
 
         extractor_name = str(info.get("extractor_key") or info.get("extractor") or "yt-dlp")
         if impersonate_target is not None:

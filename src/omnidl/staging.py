@@ -9,15 +9,50 @@ with human-readable names (`Title.ext`, `Title (02).ext`) via instant same-files
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import os
 import re
 import shutil
+import sys
 import time
 import uuid
 from pathlib import Path
 
 STAGING_DIR_PREFIX = ".omnidl_tmp_"
-_STAGING_ID_RE = re.compile(r"\s*__oid_[^_][^/\\]*?__")
+_STAGING_ID_RE = re.compile(r"\s*__oid_[^/\\]+__")
+_STAGING_PID_RE = re.compile(r"^\.omnidl_tmp_(\d+)_")
+
+
+def _is_pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if pid == os.getpid():
+        return True
+    if sys.platform == "win32":
+        try:
+            k32 = ctypes.windll.kernel32
+            process_query_limited = 0x1000
+            handle = k32.OpenProcess(process_query_limited, False, pid)
+            if not handle:
+                return False
+            try:
+                exit_code = ctypes.c_ulong(0)
+                if k32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                    return exit_code.value == 259  # STILL_ACTIVE
+                return False
+            finally:
+                k32.CloseHandle(handle)
+        except Exception:
+            return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
 
 
 def create_staging_dir(output_dir: Path) -> Path:
@@ -45,27 +80,42 @@ def cleanup_staging_dir(staging_dir: Path) -> None:
 
 
 def cleanup_orphaned_staging_dirs(root_dir: Path, *, max_age_seconds: float = 3600.0) -> int:
-    """Remove stale `.omnidl_tmp_*` directories left over from crashes or power loss."""
+    """Remove stale `.omnidl_tmp_*` directories from root_dir and 1-level platform subfolders.
+
+    Skips staging directories whose owning PID is still alive so long-running downloads are never touched.
+    """
     root = Path(root_dir).expanduser()
     if not root.is_dir():
         return 0
     now = time.time()
     removed = 0
+    scan_dirs: list[Path] = [root]
     try:
-        entries = list(root.iterdir())
+        for child in root.iterdir():
+            if child.is_dir() and not child.name.startswith(STAGING_DIR_PREFIX):
+                scan_dirs.append(child)
     except OSError:
-        return 0
-    for entry in entries:
-        if not entry.is_dir() or not entry.name.startswith(STAGING_DIR_PREFIX):
-            continue
+        pass
+
+    for parent in scan_dirs:
         try:
-            age = now - entry.stat().st_mtime
-            if age >= max_age_seconds:
-                shutil.rmtree(entry, ignore_errors=True)
-                if not entry.exists():
-                    removed += 1
+            entries = list(parent.iterdir())
         except OSError:
             continue
+        for entry in entries:
+            if not entry.is_dir() or not entry.name.startswith(STAGING_DIR_PREFIX):
+                continue
+            m = _STAGING_PID_RE.match(entry.name)
+            if m and _is_pid_alive(int(m.group(1))):
+                continue
+            try:
+                age = now - entry.stat().st_mtime
+                if age >= max_age_seconds:
+                    shutil.rmtree(entry, ignore_errors=True)
+                    if not entry.exists():
+                        removed += 1
+            except OSError:
+                continue
     return removed
 
 

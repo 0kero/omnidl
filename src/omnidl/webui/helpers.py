@@ -118,8 +118,25 @@ def _configure_win32_apis() -> None:
         u32.FindWindowW.restype = wintypes.HWND
         u32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
         u32.ShowWindow.restype = wintypes.BOOL
+        u32.IsIconic.argtypes = [wintypes.HWND]
+        u32.IsIconic.restype = wintypes.BOOL
+        u32.IsWindowVisible.argtypes = [wintypes.HWND]
+        u32.IsWindowVisible.restype = wintypes.BOOL
+        u32.BringWindowToTop.argtypes = [wintypes.HWND]
+        u32.BringWindowToTop.restype = wintypes.BOOL
         u32.SetForegroundWindow.argtypes = [wintypes.HWND]
         u32.SetForegroundWindow.restype = wintypes.BOOL
+        u32.RedrawWindow.argtypes = [
+            wintypes.HWND,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            wintypes.UINT,
+        ]
+        u32.RedrawWindow.restype = wintypes.BOOL
+        u32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+        u32.GetWindowTextLengthW.restype = ctypes.c_int
+        u32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        u32.GetWindowTextW.restype = ctypes.c_int
         u32.LoadImageW.argtypes = [
             wintypes.HINSTANCE,
             wintypes.LPCWSTR,
@@ -147,18 +164,57 @@ def _configure_win32_apis() -> None:
         dwm.DwmSetWindowAttribute.restype = ctypes.c_long
 
 
+def _find_omnidl_hwnd(window_title: str) -> int:
+    """Locate an existing OmniDL window by exact title or 'OmniDL' title prefix."""
+    u32 = ctypes.windll.user32
+    hwnd = u32.FindWindowW(None, window_title)
+    if hwnd:
+        return int(hwnd)
+
+    found: list[int] = []
+    enum_proc_t = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def _cb(cur_hwnd: int, _lparam: int) -> bool:
+        if not u32.IsWindowVisible(cur_hwnd) and not u32.IsIconic(cur_hwnd):
+            return True
+        length = u32.GetWindowTextLengthW(cur_hwnd)
+        if length <= 0 or length > 256:
+            return True
+        buf = ctypes.create_unicode_buffer(length + 1)
+        u32.GetWindowTextW(cur_hwnd, buf, length + 1)
+        title_text = buf.value or ""
+        if title_text.startswith("OmniDL"):
+            found.append(int(cur_hwnd))
+            return False
+        return True
+
+    with contextlib.suppress(Exception):
+        u32.EnumWindows(enum_proc_t(_cb), 0)
+    return found[0] if found else 0
+
+
 def focus_existing_window(window_title: str) -> bool:
-    """Restore and focus an already-running OmniDL window (used by Single-Instance guard)."""
+    """Restore (only if minimized), focus, and repaint an already-running OmniDL window.
+
+    Avoids calling SW_RESTORE on a maximized/visible Edge WebView2 window, which can leave
+    DirectComposition surfaces blank until manually resized.
+    """
     if sys.platform != "win32":
         return False
     try:
         _configure_win32_apis()
-        hwnd = ctypes.windll.user32.FindWindowW(None, window_title)
+        u32 = ctypes.windll.user32
+        hwnd = _find_omnidl_hwnd(window_title)
         if not hwnd:
             return False
-        sw_restore = 9
-        ctypes.windll.user32.ShowWindow(hwnd, sw_restore)
-        ctypes.windll.user32.SetForegroundWindow(hwnd)
+        if u32.IsIconic(hwnd):
+            u32.ShowWindow(hwnd, 9)  # SW_RESTORE only when minimized
+        else:
+            u32.ShowWindow(hwnd, 5)  # SW_SHOW preserves maximized state cleanly
+        u32.BringWindowToTop(hwnd)
+        u32.SetForegroundWindow(hwnd)
+        # RDW_INVALIDATE (0x0001) | RDW_ALLCHILDREN (0x0080) | RDW_UPDATENOW (0x0100)
+        u32.RedrawWindow(hwnd, None, None, 0x0181)
         return True
     except Exception:
         return False

@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 _PATH_LOCK = threading.Lock()
+_LAST_EXPOSED_BIN_DIR: str | None = None
 
 
 @dataclass(frozen=True)
@@ -86,22 +87,24 @@ def ensure_ffmpeg_on_path(info: FFmpegInfo) -> bool:
     if not info.available or info.ffmpeg_path is None:
         return False
 
+    global _LAST_EXPOSED_BIN_DIR
     bin_dir = str(info.ffmpeg_path.parent)
+    norm_bin = os.path.normcase(bin_dir)
     with _PATH_LOCK:
         current_path = os.environ.get("PATH", "")
         parts = [p for p in current_path.split(os.pathsep) if p]
-        path_changed = False
-        if not parts or os.path.normcase(parts[0]) != os.path.normcase(bin_dir):
-            filtered = [p for p in parts if os.path.normcase(p) != os.path.normcase(bin_dir)]
+        if not parts or os.path.normcase(parts[0]) != norm_bin:
+            filtered = [p for p in parts if os.path.normcase(p) != norm_bin]
             os.environ["PATH"] = os.pathsep.join([bin_dir, *filtered])
-            path_changed = True
+        bin_dir_changed = norm_bin != _LAST_EXPOSED_BIN_DIR
+        _LAST_EXPOSED_BIN_DIR = norm_bin
 
-        # Clear cached FFmpeg version probe in yt-dlp only when PATH actually changed
+        # Clear cached FFmpeg version probe in yt-dlp only when resolved FFmpeg directory actually changed
         ff_mod = sys.modules.get("yt_dlp.postprocessor.ffmpeg")
         if ff_mod is not None:
             ff_cls = getattr(ff_mod, "FFmpegPostProcessor", None)
             if ff_cls is not None:
-                if path_changed:
+                if bin_dir_changed:
                     if hasattr(ff_cls, "_version_cache") and isinstance(ff_cls._version_cache, dict):
                         ff_cls._version_cache.clear()
                         ff_cls._version_cache[None] = None

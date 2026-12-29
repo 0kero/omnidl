@@ -12,7 +12,6 @@ from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 from .errors import (
     DownloadCancelledError,
@@ -25,6 +24,7 @@ from .ffmpeg_resolver import FFmpegInfo, ensure_ffmpeg_on_path, resolve_ffmpeg
 from .format_selector import SubtitlePlan
 from .gallery_engine import download_gallery, has_gallery_dl_extractor, probe_gallery
 from .history import HistoryStore
+from .http_client import _origin_tuple, validate_http_url
 from .instagram_public import is_instagram_story_url
 from .js_runtime import resolve_and_expose_js_runtime
 from .media_processor import (
@@ -584,7 +584,7 @@ class DownloadEngine:
         if not fb.candidates:
             return None
 
-        page_origin = (urlparse(url).scheme.lower(), (urlparse(url).hostname or "").lower())
+        page_origin = _origin_tuple(url)
         for candidate in fb.candidates[:3]:
             if cancel_event is not None and cancel_event.is_set():
                 return self._failure_result(
@@ -594,10 +594,11 @@ class DownloadEngine:
                     started,
                     DownloadCancelledError("Download cancelled by user."),
                 )
-            cand_origin = (
-                urlparse(candidate).scheme.lower(),
-                (urlparse(candidate).hostname or "").lower(),
-            )
+            try:
+                validate_http_url(candidate, resolve_dns=not bool(request.proxy))
+            except ValueError:
+                continue
+            cand_origin = _origin_tuple(candidate)
             same_origin = cand_origin == page_origin
             sub_req = replace(
                 request,

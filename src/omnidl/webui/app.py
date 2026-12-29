@@ -15,6 +15,7 @@ from ..ffmpeg_resolver import resolve_and_expose_ffmpeg
 from ..js_runtime import resolve_and_expose_js_runtime
 from ..logging_setup import configure_logging
 from ..service import OmniDLService
+from ..staging import cleanup_orphaned_staging_dirs
 from .bridge import WebUIBridge, apply_windows_titlebar_theme, apply_windows_window_icon
 from .helpers import DARK_CAPTION_COLORS, LIGHT_CAPTION_COLORS, focus_existing_window
 
@@ -93,6 +94,8 @@ def launch_modern_gui() -> None:
     cfg = load_config()
     resolve_and_expose_ffmpeg(cfg.ffmpeg_location, auto_fetch=False)
     resolve_and_expose_js_runtime()
+    with contextlib.suppress(Exception):
+        cleanup_orphaned_staging_dirs(cfg.output_path)
 
     static_dir = _resolve_webui_static_dir()
     index_html = static_dir / "index.html"
@@ -168,12 +171,16 @@ def launch_modern_gui() -> None:
     if ico.is_file():
         start_kwargs["icon"] = str(ico)
 
+    def _run_start() -> None:
+        try:
+            webview.start(**start_kwargs)  # type: ignore[arg-type]
+        except TypeError:
+            # Older pywebview versions do not accept icon= on Windows
+            start_kwargs.pop("icon", None)
+            webview.start(**start_kwargs)  # type: ignore[arg-type]
+
     try:
-        webview.start(**start_kwargs)  # type: ignore[arg-type]
-    except TypeError:
-        # Older pywebview versions do not accept icon= on Windows
-        start_kwargs.pop("icon", None)
-        webview.start(**start_kwargs)  # type: ignore[arg-type]
+        _run_start()
     except Exception as exc:
         if sys.platform == "win32" and "webview2" in str(exc).lower():
             raise RuntimeError(

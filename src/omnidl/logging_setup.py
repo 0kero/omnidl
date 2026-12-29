@@ -8,15 +8,13 @@ import re
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from .updater import get_data_dir
-
 _CONFIGURED = False
 _REDACT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
-            r'("(?:sessionid|session_id|sapisid|psid|sid|csrftoken|ds_user_id|ig_did|rur|'
-            r'auth_token|access_token|refresh_token|api_key|client_secret|token|password|secret)"'
-            r'\s*:\s*)"[^"]*"',
+            r'(["\'](?:sessionid|session_id|sapisid|psid|sid|csrftoken|ds_user_id|ig_did|rur|'
+            r'auth_token|access_token|refresh_token|api_key|client_secret|token|password|secret)["\']'
+            r'\s*:\s*)(?:"[^"]*"|\'[^\']*\')',
             re.IGNORECASE,
         ),
         r'\1"[REDACTED]"',
@@ -86,6 +84,8 @@ class _PrivacyRedactingFormatter(logging.Formatter):
 
 
 def get_log_file_path() -> Path:
+    from .updater import get_data_dir
+
     return get_data_dir() / "logs" / "omnidl.log"
 
 
@@ -99,6 +99,7 @@ def configure_logging(*, level: int = logging.INFO, force: bool = False) -> Path
     log_path.parent.mkdir(parents=True, exist_ok=True)
     logger = logging.getLogger("omnidl")
     logger.setLevel(level)
+    logger.propagate = False
 
     if force:
         for handler in list(logger.handlers):

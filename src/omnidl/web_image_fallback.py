@@ -93,15 +93,16 @@ def convert_image_file(
 
         tmp_path = dest_path.with_name(f".{dest_path.name}.conv.tmp")
         with Image.open(path) as img:
+            is_multi_frame = bool(
+                getattr(img, "is_animated", False) and getattr(img, "n_frames", 1) > 1
+            )
             # Never destroy animated GIF/WebP frames when converting to a static format
-            if (
-                getattr(img, "is_animated", False)
-                and getattr(img, "n_frames", 1) > 1
-                and target_format != ImageFormat.WEBP
-            ):
+            if is_multi_frame and target_format != ImageFormat.WEBP:
                 return path
 
-            img = ImageOps.exif_transpose(img)
+            # Skip exif_transpose for multi-frame animations because Pillow flattens it to 1 frame!
+            if not is_multi_frame:
+                img = ImageOps.exif_transpose(img)
             save_kwargs: dict[str, Any] = {}
             out_img = img
             if target_format == ImageFormat.JPG:
@@ -120,7 +121,7 @@ def convert_image_file(
             else:
                 pil_fmt = "WEBP"
                 save_kwargs = {"quality": 92, "method": 4}
-                if getattr(img, "is_animated", False):
+                if is_multi_frame:
                     save_kwargs["save_all"] = True
 
             out_img.save(tmp_path, format=pil_fmt, **save_kwargs)

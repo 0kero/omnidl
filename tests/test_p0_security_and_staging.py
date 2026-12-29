@@ -178,11 +178,13 @@ def test_ytdlp_mid_playlist_cancel_preserves_completed_items(tmp_path: Path) -> 
             stage_dir = Path(self._opts["outtmpl"]).parent
             hook = self._opts["progress_hooks"][0]
 
-            # Item 1 completes cleanly in staging
+            # Item 1 completes cleanly in staging and fires yt-dlp post_hook before Item 2 opens a socket
             f1 = stage_dir / "01 - First Video __oid_Vid01__.mp4"
             f1.write_bytes(b"COMPLETED_ITEM_1")
             hook({"status": "downloading", "filename": str(f1), "info_dict": {"playlist_index": 1, "n_entries": 2}})
             hook({"status": "finished", "filename": str(f1), "info_dict": {"playlist_index": 1, "n_entries": 2}})
+            post_hook = self._opts["post_hooks"][0]
+            post_hook(str(f1))
 
             # Item 2 starts (triggers commit of Item 1!), then gets cancelled mid-download
             f2 = stage_dir / "02 - Second Video __oid_Vid02__.mp4.part"
@@ -555,7 +557,7 @@ def test_installer_licenses_and_uninstaller_quoting(tmp_path: Path) -> None:
     assert b"\r\r\n" not in raw_bytes
     text = raw_bytes.decode("utf-8")
     assert 'cd /d "%TEMP%"' in text
-    assert 'rmdir /s /q "%OMNIDL_DIR%"' in text
+    assert 'rmdir /s /q "!OMNIDL_DIR!"' in text
     assert "100%%" in text
 
 

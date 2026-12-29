@@ -34,14 +34,7 @@ def _parse_ip_literal(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Addres
 def _is_disallowed_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
-    return bool(
-        ip.is_private
-        or ip.is_loopback
-        or ip.is_link_local
-        or ip.is_multicast
-        or ip.is_reserved
-        or ip.is_unspecified
-    )
+    return not ip.is_global
 
 
 def _host_in_allowlist(host: str, allowed_hosts: tuple[str, ...]) -> bool:
@@ -211,6 +204,9 @@ def build_safe_opener(
     opener.add_handler(urllib.request.HTTPErrorProcessor())
     if proxy:
         opener.add_handler(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+    else:
+        # Respect OS / Windows system proxy and HTTP_PROXY / HTTPS_PROXY env vars
+        opener.add_handler(urllib.request.ProxyHandler())
     if not https_only:
         opener.add_handler(urllib.request.HTTPHandler())
     opener.add_handler(

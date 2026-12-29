@@ -398,6 +398,17 @@ def ensure_whatsapp_compatible_mp4(
         )
         if is_hd_or_less:
             cmd.extend(["-level:v", "4.2" if v_fps > 31.0 else "4.1"])
+        if is_hdr:
+            cmd.extend(
+                [
+                    "-color_primaries",
+                    "bt709",
+                    "-color_trc",
+                    "bt709",
+                    "-colorspace",
+                    "bt709",
+                ]
+            )
         cmd.extend(
             [
                 "-crf",

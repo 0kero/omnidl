@@ -6,8 +6,10 @@ import hashlib
 import importlib.metadata
 import json
 import os
+import re
 import shutil
 import sys
+import threading
 import time
 import urllib.request
 import zipfile
@@ -27,6 +29,8 @@ from .web_image_fallback import build_ssl_opener
 WEEK_SECONDS = 7 * 24 * 60 * 60
 MAX_WHEEL_BYTES = 50 * 1024 * 1024  # 50 MiB safety cap per PyPI wheel
 MAX_EXTRACTED_WHEEL_BYTES = 250 * 1024 * 1024  # 250 MiB uncompressed zip-bomb cap
+MAX_EXTRACTED_WHEEL_FILES = 5_000  # File-count cap against zip-bombs
+_UPDATE_LOCK = threading.Lock()
 PYPI_URL_TEMPLATE = "https://pypi.org/pypi/{package}/json"
 PYPI_VERSION_URL_TEMPLATE = "https://pypi.org/pypi/{package}/{version}/json"
 GITHUB_REPO = "0kero/omnidl"
@@ -83,13 +87,19 @@ def _get_bundled_dist_version(dist_name: str, overlay_str: str) -> str | None:
 
 
 def _overlay_is_stale(overlay: Path) -> bool:
-    """Return True if the overlay's yt-dlp is strictly older than the app's bundled yt-dlp."""
+    """Return True if the overlay's yt-dlp or gallery-dl is strictly older than the bundled version."""
     manifest = _load_manifest()
     overlay_ytdlp = manifest.get("yt_dlp_version")
-    if not overlay_ytdlp or not (overlay / "yt_dlp").is_dir():
-        return False
-    bundled_ytdlp = _get_bundled_dist_version("yt-dlp", str(overlay))
-    return bool(bundled_ytdlp and is_newer_version(bundled_ytdlp, str(overlay_ytdlp)))
+    if overlay_ytdlp and (overlay / "yt_dlp").is_dir():
+        bundled_ytdlp = _get_bundled_dist_version("yt-dlp", str(overlay))
+        if bundled_ytdlp and is_newer_version(bundled_ytdlp, str(overlay_ytdlp)):
+            return True
+    overlay_gdl = manifest.get("gallery_dl_version")
+    if overlay_gdl and (overlay / "gallery_dl").is_dir():
+        bundled_gdl = _get_bundled_dist_version("gallery-dl", str(overlay))
+        if bundled_gdl and is_newer_version(bundled_gdl, str(overlay_gdl)):
+            return True
+    return False
 
 
 def activate_engine_overlay() -> bool:
@@ -221,8 +231,15 @@ def is_newer_version(latest: str, current: str) -> bool:
 
 
 def _build_updater_opener(allowed_hosts: tuple[str, ...] | None = None) -> Any:
+    proxy: str | None = None
     try:
-        return build_ssl_opener(https_only=True, allowed_hosts=allowed_hosts)
+        from .config import load_config
+
+        proxy = load_config().default_proxy
+    except Exception:
+        proxy = None
+    try:
+        return build_ssl_opener(proxy=proxy, https_only=True, allowed_hosts=allowed_hosts)
     except TypeError:
         return build_ssl_opener()
 
@@ -477,7 +494,12 @@ def _safe_extract_wheel(
     resolved_root = target_dir.resolve()
     total_extracted = 0
     with zipfile.ZipFile(wheel_path, "r") as zf:
-        for member in zf.infolist():
+        members = zf.infolist()
+        if len(members) > MAX_EXTRACTED_WHEEL_FILES:
+            raise ValueError(
+                f"Wheel archive exceeds maximum file count ({MAX_EXTRACTED_WHEEL_FILES})."
+            )
+        for member in members:
             member_path = (target_dir / member.filename).resolve()
             if not member_path.is_relative_to(resolved_root):
                 raise ValueError(f"Unsafe path in wheel archive: {member.filename}")
@@ -527,6 +549,16 @@ def install_update(
     on_status: Callable[[str], None] | None = None,
 ) -> UpdateInstallResult:
     """Check (if needed), download, SHA-256 verify, and install the latest yt-dlp overlay."""
+    with _UPDATE_LOCK:
+        return _install_update_locked(check_result=check_result, force=force, on_status=on_status)
+
+
+def _install_update_locked(
+    check_result: UpdateCheckResult | None = None,
+    *,
+    force: bool = False,
+    on_status: Callable[[str], None] | None = None,
+) -> UpdateInstallResult:
     def _status(msg: str) -> None:
         if on_status is not None:
             on_status(msg)
@@ -569,7 +601,9 @@ def install_update(
 
         for art in check.artifacts:
             _status(f"Downloading {art.package} v{art.version}...")
-            whl_file = wheels_dir / f"{art.package}-{art.version}.whl"
+            safe_pkg = re.sub(r"[^A-Za-z0-9._+-]", "_", art.package)
+            safe_ver = re.sub(r"[^A-Za-z0-9._+-]", "_", art.version)
+            whl_file = wheels_dir / f"{safe_pkg}-{safe_ver}.whl"
             _download_and_verify_wheel(art, whl_file)
             _status(f"Verifying & installing {art.package} v{art.version}...")
             _safe_extract_wheel(whl_file, staging_dir)
