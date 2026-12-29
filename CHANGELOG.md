@@ -2,6 +2,33 @@
 
 All notable changes to **OmniDL** are documented in this file.
 
+## [3.6.2] — 2026-12-29 (Gallery Instant Cancel & Per-Item Commit, Spotify Title Gate, DASH Size Accuracy, Smart Installer & Structural Hardening)
+### Fixed (Reliability & Correctness)
+- **Instant Cancellation, Wikimedia Policy & Per-Item Image Commits (`gallery_engine.py`, `staging.py`, `app.js`)**:
+  - Hooked `gallery-dl`'s HTTP downloader, retry/429 waits, and extractor sleeps for instant `< 0.5s` cancellation mid-sleep or mid-stream, live byte-level progress (`%`, speed, ETA), and visible rate-limit countdowns.
+  - Added policy-compliant Wikimedia/Wikipedia `User-Agent` and polite `0.45s` download spacing, reduced default `sleep-429` from `60s` to `4s`, and committed completed images per-item so cancelling mid-gallery preserves every finished photo while discarding only partial files.
+  - Prevented mid-carousel unexpected exceptions from duplicating already-committed photos via fallback tiers, and returned partial-success warnings with saved paths.
+  - Accelerated dead-PID `.omnidl_tmp_<pid>_*` orphan cleanup on next startup to `5s` (instead of waiting 1 hour) while never touching active processes, with explicit 64-bit `ctypes.WinDLL("kernel32")` HANDLE signatures.
+- **Spotify Matching Title Gate, Truncation Warnings & Cover-Only Tagging (`spotify_resolver.py`, `spotify_pipeline.py`)**:
+  - Enforced a title-overlap gate in `score_youtube_candidate()` so unrelated videos with similar duration or different tracks by the same artist can no longer pass acceptance, while keeping exact full-title matches (`Radio Edit`, `Remix`, etc.) top-ranked, cleaning common parenthetical suffixes (`(Remastered)`, `(feat. ...)`) for fallback matching, and supporting cross-script non-Latin→Latin transliterations when artist and duration (`<= 10s`) match.
+  - Propagated `truncated_limit_note` (100-track embed cap) into `DownloadResult.warning_message` for CLI/Queue/GUI visibility, and respected `embed_metadata=False` when `embed_thumbnail=True` in `apply_spotify_tags()`.
+- **Video Fallback Guard & Public Instagram Video Validation (`engine.py`, `gallery_engine.py`)**:
+  - Added `allow_web_image_fallback=False` when calling `download_gallery()` as a Video fallback so failed video downloads can never silently succeed by saving a webpage's `og:image` cover.
+  - Validated `Content-Type`, non-zero size, `Content-Length` completeness, and a 500 MiB cap on anonymous public Instagram video downloads so expired HTML error pages are never saved as corrupt `.mp4` files.
+- **Per-Engine Overlay Pruning, Queue Cookie Cleanup & Security Hardening (`updater.py`, `queue_manager.py`, `http_client.py`, `webui/helpers.py`, `webui/bridge.py`, `errors.py`, `cli.py`)**:
+  - Pruned stale overlay engines independently (`yt_dlp` vs `gallery_dl`) so a newer bundled `yt-dlp` never downgrades a newer `gallery-dl` overlay (and bundled `.dist-info` metadata via `--copy-metadata` in `build_desktop.py`).
+  - Fixed `QueueManager.clear_finished()` to evaluate deferred `cookies.txt` cleanup before removing completed items, blocked multicast IPs in `http_client.py`, restricted `focus_existing_window()` prefix to `"OmniDL v"`, blocked OS drive-root/system directories in WebUI `update_settings(output_dir)`, broadened HTTP `403` remediation hints, and honored `cfg.default_mode` in CLI when no mode flag is passed.
+
+### Improved & Refactored
+- **Exact DASH File Size Estimation (`size_estimator.py`)**: Preferred DASH formats with exact `filesize_bytes` over inflated HLS peak-bitrate estimates at the same resolution/FPS.
+- **Version-Aware Windows Installer (`installer/omnidl.iss`)**: Added `InitializeSetup()` Registry version comparison — silently upgrades newer releases, prompts *Reinstall / Repair* when the same version is already installed, and warns before downgrading.
+- **Shared Validation, SQLite Schema Versioning & Static Type Checking (`validation.py`, `history.py`, `queue_store.py`, `pyproject.toml`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`)**:
+  - Extracted unified `validation.py` shared across `config.py`, `service.py`, `cli.py`, and `webui/bridge.py`.
+  - Added `PRAGMA user_version` (`SCHEMA_VERSION = 1`) migration scaffolding to `HistoryStore` and `QueueStore`.
+  - Added `mypy` static type checking (`0` errors across all 39 source files) to `pyproject.toml`, `ci.yml`, `release.yml`, and PR/contributing docs, aligned `download-artifact@v7`, and added automatic prerelease detection in `release.yml`.
+
+---
+
 ## [3.6.1] — 2026-12-29 (Critical WebView2 CSP & Single-Instance Repaint Fix, Staging/GIF/Proxy Hardening)
 ### Fixed (Critical & High)
 - **Edge WebView2 CSP Compatibility (`index.html`, `webui/bridge.py`)**: Added `'unsafe-eval'` to `script-src` so `pywebview 6.2.1` (`new Function` API binding and `evaluate_js`) operates cleanly on all Edge WebView2 builds, and logged `_emit()` failures at debug level.
@@ -239,6 +266,7 @@ All notable changes to **OmniDL** are documented in this file.
 - Spotify Track/Album/Public Playlist metadata matching + Mutagen tagging, and Instagram photo/carousel fallback via `curl-cffi`.
 - Standalone Windows Desktop executable (`OmniDL.exe`) with bundled FFmpeg/FFprobe and Arabic keyboard `Ctrl+A/C/V/X/Z` shortcut fix.
 
+[3.6.2]: https://github.com/0kero/omnidl/compare/v3.6.1...v3.6.2
 [3.6.1]: https://github.com/0kero/omnidl/compare/v3.6.0...v3.6.1
 [3.6.0]: https://github.com/0kero/omnidl/compare/v3.5.0...v3.6.0
 [3.5.0]: https://github.com/0kero/omnidl/compare/v3.2.0...v3.5.0

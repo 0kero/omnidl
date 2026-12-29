@@ -167,3 +167,56 @@ def test_playlist_size_estimate_respects_selected_range() -> None:
     assert est_audio.bytes_estimate is not None
     assert "2 of 4 items" in est_audio.detail
     assert "MP3 192k" in est_audio.detail
+
+
+def test_size_estimator_prefers_exact_dash_filesize_over_inflated_hls_bitrate() -> None:
+    info = MediaInfo(
+        url="https://example.com/watch?v=SampleDash01",
+        title="Sample Lecture",
+        platform="YouTube",
+        duration_seconds=3600.0,
+        formats=[
+            # Inflated HLS peak bitrate stream (no real filesize)
+            FormatOption(
+                format_id="hls-360",
+                ext="mp4",
+                resolution="360p",
+                vcodec="avc1.42001e",
+                acodec="none",
+                height=360,
+                fps=30.0,
+                tbr=600.0,
+                filesize_bytes=None,
+                filesize_is_exact=False,
+            ),
+            # Exact DASH stream with true filesize (120 MB)
+            FormatOption(
+                format_id="dash-360",
+                ext="mp4",
+                resolution="360p",
+                vcodec="avc1.42001e",
+                acodec="none",
+                height=360,
+                fps=30.0,
+                tbr=270.0,
+                filesize_bytes=120 * 1024 * 1024,
+                filesize_is_exact=True,
+            ),
+            FormatOption(
+                format_id="dash-audio",
+                ext="m4a",
+                resolution="audio only",
+                vcodec="none",
+                acodec="mp4a.40.2",
+                abr=128.0,
+                filesize_bytes=17 * 1024 * 1024,
+                filesize_is_exact=True,
+            ),
+        ],
+    )
+    est = estimate_download_size(info, mode=DownloadMode.VIDEO, quality=VideoQuality.LOW_360)
+    # 120 MB video + 17 MB audio + 1.5% MP4 muxing overhead (~139.1 MB), NOT ~280 MB inflated HLS bitrate
+    assert est.bytes_estimate is not None
+    assert 137 * 1024 * 1024 <= est.bytes_estimate <= 141 * 1024 * 1024
+    assert est.is_exact is True
+

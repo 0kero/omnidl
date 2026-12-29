@@ -103,32 +103,43 @@ class HistoryStore:
         finally:
             conn.close()
 
+    SCHEMA_VERSION = 1
+
     def _init_schema(self) -> None:
         with self._lock, self._connect() as conn:
             conn.execute("PRAGMA journal_mode = WAL")
         with self._lock, self._connect(write=True) as conn:
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS downloads (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    created_at TEXT NOT NULL,
-                    url TEXT NOT NULL,
-                    title TEXT NOT NULL,
-                    platform TEXT NOT NULL,
-                    mode TEXT NOT NULL,
-                    format_summary TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    file_paths_json TEXT NOT NULL,
-                    total_size_bytes INTEGER NOT NULL DEFAULT 0,
-                    elapsed_seconds REAL NOT NULL DEFAULT 0.0,
-                    extractor_used TEXT NOT NULL DEFAULT '',
-                    error_message TEXT
+            row = conn.execute("PRAGMA user_version").fetchone()
+            cur_ver = int(row[0]) if row else 0
+            if cur_ver < 1:
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS downloads (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        created_at TEXT NOT NULL,
+                        url TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        platform TEXT NOT NULL,
+                        mode TEXT NOT NULL,
+                        format_summary TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        file_paths_json TEXT NOT NULL,
+                        total_size_bytes INTEGER NOT NULL DEFAULT 0,
+                        elapsed_seconds REAL NOT NULL DEFAULT 0.0,
+                        extractor_used TEXT NOT NULL DEFAULT '',
+                        error_message TEXT
+                    )
+                    """
                 )
-                """
-            )
-            conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_downloads_created ON downloads(created_at DESC)"
-            )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_downloads_created ON downloads(created_at DESC)"
+                )
+                conn.execute(f"PRAGMA user_version = {self.SCHEMA_VERSION}")
+
+    def schema_version(self) -> int:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("PRAGMA user_version").fetchone()
+            return int(row[0]) if row else 0
 
     def record(self, request: DownloadRequest, result: DownloadResult) -> int:
         if result.success:

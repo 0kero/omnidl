@@ -152,15 +152,20 @@ def extract_media_from_html(html: str, base_url: str) -> FallbackMedia:
         ("name", "twitter:player:stream"),
     ):
         for tag in soup.find_all("meta", attrs={attr_name: attr_val}):
-            _add(tag.get("content"))
+            val = tag.get("content")
+            _add(val if isinstance(val, str) else None)
 
     # 2. HTML5 <video>, <audio>, and <source> tags
     for tag in soup.find_all(["video", "audio"]):
-        _add(tag.get("src"))
-        _add(tag.get("data-src"))
+        src = tag.get("src")
+        dsrc = tag.get("data-src")
+        _add(src if isinstance(src, str) else None)
+        _add(dsrc if isinstance(dsrc, str) else None)
         for source in tag.find_all("source"):
-            _add(source.get("src"))
-            _add(source.get("data-src"))
+            ssrc = source.get("src")
+            sdsrc = source.get("data-src")
+            _add(ssrc if isinstance(ssrc, str) else None)
+            _add(sdsrc if isinstance(sdsrc, str) else None)
 
     # 3. JSON-LD structured data (VideoObject / AudioObject)
     for script in soup.find_all("script", attrs={"type": "application/ld+json"}):

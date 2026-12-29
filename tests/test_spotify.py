@@ -516,3 +516,140 @@ def test_apply_spotify_tags_all_four_audio_formats(
     assert len(saved_records["flac"][1]) == 1
     assert "metadata_block_picture" in saved_records["opus"]
 
+    # write_metadata=False writes ONLY cover art without overwriting text tags
+    saved_records.clear()
+    mp3_cover_only = tmp_path / "cover_only.mp3"
+    mp3_cover_only.write_bytes(b"audio-bytes")
+    assert apply_spotify_tags(
+        mp3_cover_only, track, cover_bytes=b"\x89PNG-cover", write_metadata=False
+    ) is True
+    assert "APIC" in saved_records["mp3"]
+    assert "TIT2" not in saved_records["mp3"]
+
+
+def test_spotify_matching_title_gate_radio_edit_and_truncated_warning(tmp_path: Path) -> None:
+    from omnidl.models import DownloadMode, DownloadRequest, DownloadResult
+    from omnidl.spotify_pipeline import run_spotify_download
+    from omnidl.spotify_resolver import SpotifyCollection, SpotifyTrack, select_best_youtube_url
+
+    track = SpotifyTrack(
+        title="Midnight Echo (Radio Edit)",
+        artists=["Sample Artist"],
+        duration_seconds=200.0,
+    )
+
+    # 1. Unrelated video with exact same duration & different song by same artist on Topic channel MUST be rejected
+    bad_entries = [
+        {
+            "id": "WrongVid001",
+            "title": "Cooking Pasta in Three Minutes",
+            "channel": "Random Channel",
+            "duration": 200,
+        },
+        {
+            "id": "WrongSong02",
+            "title": "Sample Artist - Totally Different Track",
+            "channel": "Sample Artist - Topic",
+            "duration": 201,
+        },
+    ]
+    assert select_best_youtube_url(track, bad_entries) is None
+
+    # 2. Exact 'Radio Edit' version beats generic version when both exist
+    mixed_entries = [
+        {
+            "id": "GenericVer1",
+            "title": "Sample Artist - Midnight Echo (Official Audio)",
+            "channel": "Sample Artist - Topic",
+            "duration": 235,
+        },
+        {
+            "id": "RadioEdit01",
+            "title": "Sample Artist - Midnight Echo (Radio Edit)",
+            "channel": "Sample Artist - Topic",
+            "duration": 200,
+        },
+    ]
+    assert select_best_youtube_url(track, mixed_entries) == "https://www.youtube.com/watch?v=RadioEdit01"
+
+    # 3. Fallback still accepts generic title when Spotify has extra '(Remastered 2020)' suffix
+    remaster_track = SpotifyTrack(
+        title="Midnight Echo (Remastered 2020)",
+        artists=["Sample Artist"],
+        duration_seconds=235.0,
+    )
+    assert (
+        select_best_youtube_url(remaster_track, [mixed_entries[0]])
+        == "https://www.youtube.com/watch?v=GenericVer1"
+    )
+
+    # 4. Cross-script Arabic title transliterated to Latin on YouTube is accepted when artist & duration match
+    ar_track = SpotifyTrack(
+        title="أغنية تجريبية",
+        artists=["Sample Singer"],
+        duration_seconds=210.0,
+    )
+    latin_cand = [
+        {
+            "id": "ArTranslit1",
+            "title": "Sample Singer - Oghneya Tagrebeya (Official Audio)",
+            "channel": "Sample Singer - Topic",
+            "duration": 212,
+        }
+    ]
+    assert select_best_youtube_url(ar_track, latin_cand) == "https://www.youtube.com/watch?v=ArTranslit1"
+
+    # 5. Truncated playlist note propagates into DownloadResult.warning_message
+    coll = SpotifyCollection(
+        kind="playlist",
+        spotify_id="SamplePl123",
+        title="Big Sample Playlist",
+        tracks=[remaster_track],
+        total_track_count=150,
+        truncated_limit_note="Only the first 100 tracks were extracted.",
+    )
+    saved_mp3 = tmp_path / "Sample Artist - Midnight Echo.mp3"
+    saved_mp3.write_bytes(b"mp3")
+
+    class _FakeYdl:
+        def __init__(self, _opts: object) -> None:
+            pass
+
+        def __enter__(self) -> _FakeYdl:
+            return self
+
+        def __exit__(self, *a: object) -> None:
+            return None
+
+        def extract_info(self, _q: str, download: bool = False) -> dict[str, object]:
+            return {"entries": [mixed_entries[0]]}
+
+    fake_ytdlp = type("_Mod", (), {"YoutubeDL": _FakeYdl})
+    res = run_spotify_download(
+        yt_dlp=fake_ytdlp,
+        url="https://open.spotify.com/playlist/SamplePl123",
+        request=DownloadRequest(
+            url="https://open.spotify.com/playlist/SamplePl123",
+            mode=DownloadMode.AUDIO,
+            output_dir=tmp_path,
+            embed_metadata=False,
+            embed_thumbnail=False,
+        ),
+        ffmpeg_info=None,  # type: ignore[arg-type]
+        on_progress=lambda _ev: None,
+        cancel_event=None,
+        started=0.0,
+        fetch_metadata_fn=lambda _u, proxy=None: coll,
+        run_ytdlp_fn=lambda **kw: DownloadResult(
+            success=True,
+            url=kw["url"],
+            mode=DownloadMode.AUDIO,
+            output_files=[saved_mp3],
+        ),
+        failure_result_fn=lambda *a: DownloadResult(success=False, url="", mode=DownloadMode.AUDIO),
+    )
+    assert res.success is True
+    assert res.warning_message is not None
+    assert "first 100 tracks" in res.warning_message
+
+

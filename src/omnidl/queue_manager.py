@@ -262,7 +262,8 @@ class QueueManager:
         return removed
 
     def clear_finished(self) -> int:
-        deferred_cookies: list[Path] = []
+        cookies_to_delete: list[Path] = []
+        seen_cookies: set[str] = set()
         with self._lock:
             before = len(self._items)
             for it in self._items:
@@ -271,11 +272,17 @@ class QueueManager:
                     and it.request.auto_delete_cookies_file
                     and it.request.cookies_file is not None
                 ):
-                    deferred_cookies.append(it.request.cookies_file)
+                    resolved = self._safe_resolve_cookie(it.request.cookies_file)
+                    if resolved is not None:
+                        key = str(resolved).lower()
+                        if key not in seen_cookies:
+                            seen_cookies.add(key)
+                            if self._can_cleanup_cookie_locked(resolved):
+                                cookies_to_delete.append(resolved)
             self._items = [it for it in self._items if it.status in ("pending", "running")]
             removed = before - len(self._items)
-        for ck in deferred_cookies:
-            self._maybe_cleanup_deferred_cookie_file(ck)
+        for ck in cookies_to_delete:
+            _cleanup_cookies_file(ck)
         if removed:
             self._notify_change()
         return removed
@@ -329,36 +336,39 @@ class QueueManager:
                 return item
         return None
 
+    @staticmethod
+    def _safe_resolve_cookie(path: Path) -> Path | None:
+        try:
+            return Path(path).expanduser().resolve()
+        except OSError:
+            return None
+
+    def _can_cleanup_cookie_locked(self, resolved_target: Path) -> bool:
+        related = [
+            it
+            for it in self._items
+            if it.request.cookies_file is not None
+            and self._safe_resolve_cookie(it.request.cookies_file) == resolved_target
+        ]
+        if not related:
+            return False
+        if any(it.status in ("pending", "running", "failed", "cancelled") for it in related):
+            return False
+        if any(it.result is not None and bool(it.result.failed_items) for it in related):
+            return False
+        if not any(it.status == "completed" for it in related):
+            return False
+        return any(it.request.auto_delete_cookies_file for it in related)
+
     def _maybe_cleanup_deferred_cookie_file(self, cookie_path: Path | None) -> bool:
         """Delete a shared cookies.txt ONLY when every queue item using it succeeded with zero pending/failed."""
         if cookie_path is None:
             return False
-
-        def _safe_resolve(path: Path) -> Path | None:
-            try:
-                return Path(path).expanduser().resolve()
-            except OSError:
-                return None
-
-        resolved_target = _safe_resolve(cookie_path)
+        resolved_target = self._safe_resolve_cookie(cookie_path)
         if resolved_target is None:
             return False
         with self._lock:
-            related = [
-                it
-                for it in self._items
-                if it.request.cookies_file is not None
-                and _safe_resolve(it.request.cookies_file) == resolved_target
-            ]
-            if not related:
-                return False
-            if any(it.status in ("pending", "running", "failed", "cancelled") for it in related):
-                return False
-            if any(it.result is not None and bool(it.result.failed_items) for it in related):
-                return False
-            if not any(it.status == "completed" for it in related):
-                return False
-            if not any(it.request.auto_delete_cookies_file for it in related):
+            if not self._can_cleanup_cookie_locked(resolved_target):
                 return False
         return _cleanup_cookies_file(resolved_target)
 

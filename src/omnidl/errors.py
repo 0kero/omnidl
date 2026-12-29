@@ -235,6 +235,15 @@ def classify_error(exc: Exception | str) -> OmniDLError:
             "you must be logged in",
         )
     ):
+        if "403" in lower and "forbidden" in lower:
+            return AuthenticationRequiredError(
+                f"Access denied by server (HTTP 403 Forbidden: {raw}).",
+                suggestion=(
+                    "Try passing browser cookies (--cookies-from-browser firefox/chrome) or "
+                    "updating the engine ('omnidl update') — some CDNs also block expired links or regional IPs."
+                ),
+                original_error=orig,
+            )
         return AuthenticationRequiredError(
             f"Access requires login, cookies, or age verification ({raw}).",
             suggestion=(

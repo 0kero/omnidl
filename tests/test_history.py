@@ -74,3 +74,13 @@ def test_history_record_search_delete_and_clear(tmp_path: Path) -> None:
     assert store.count() == 1
     assert store.clear() == 1
     assert store.count() == 0
+
+
+def test_sqlite_stores_set_pragma_user_version(tmp_path: Path) -> None:
+    from omnidl.queue_store import QueueStore
+
+    hs = HistoryStore(db_path=tmp_path / "h_ver.db")
+    qs = QueueStore(db_path=tmp_path / "q_ver.db")
+    assert hs.schema_version() == HistoryStore.SCHEMA_VERSION == 1
+    assert qs.schema_version() == QueueStore.SCHEMA_VERSION == 1
+

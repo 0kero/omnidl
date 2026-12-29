@@ -33,18 +33,18 @@
 - **Know Before You Download:** Instant auto-inspect on `Ctrl+V` shows a rich thumbnail preview, available resolutions, available subtitle tracks (+ YouTube Auto-Translate selector), and **live estimated file size** before you click Download.
 - **WhatsApp & Mobile-Ready Reels:** Automatically selects **Best** quality for short videos & Reels (`< 5 min`) without overwriting your saved default quality, and atomically converts incompatible VP9/AV1/HEVC/Opus or broken-SAR Reels into universal **`H.264 (yuv420p) + AAC + faststart`** MP4 with exact `9:16` proportions.
 - **100% Local & Privacy-First:** Zero telemetry, SSRF/scheme-blocking HTTP client, zero plaintext proxy credentials in `config.json` or `queue.db`, opt-in engine auto-updates (`auto_update_engine` is **off by default**), optional permanent `cookies.txt` deletion **only after successful downloads**, CSV formula-injection protection, and traceback-safe privacy-redacted rotating logs.
-- **Hardened & Battle-Tested (v3.6 Stable):** Verified across 260+ automated Python & JavaScript unit/integration tests (~88% code coverage), real `yt_dlp.YoutubeDL(opts)` verification, strict Content Security Policy, and 1-click SHA-256 verified `yt-dlp` + exact-pinned `yt-dlp-ejs` + `gallery-dl` updates.
+- **Hardened & Battle-Tested (v3.6 Stable):** Verified across 285+ automated Python & JavaScript unit/integration tests (~87% code coverage), static type checking (`mypy`), real `yt_dlp.YoutubeDL(opts)` verification, strict Content Security Policy, and 1-click SHA-256 verified `yt-dlp` + exact-pinned `yt-dlp-ejs` + `gallery-dl` updates.
 
 ---
 
 ## Download & Install (Windows — No Python Required)
 
 1. Open [**Releases**](https://github.com/0kero/omnidl/releases) and download either:
-   - **`OmniDL-v3.6.1-Setup.exe`** *(Recommended — per-user installer into `%LOCALAPPDATA%\Programs\OmniDL`, smooth upgrades with zero "Folder Exists" prompts, registers in Windows Search, Start Menu, Desktop & Installed Apps with clean uninstall, no admin rights required)*, **or**
-   - **`OmniDL-v3.6.1-Windows.zip`** *(Portable — extract anywhere and launch `OmniDL.exe`)*.
+   - **`OmniDL-v3.6.2-Setup.exe`** *(Recommended — per-user installer into `%LOCALAPPDATA%\Programs\OmniDL`, smart version-aware upgrades with Reinstall/Repair and Downgrade prompts, registers in Windows Search, Start Menu, Desktop & Installed Apps with clean uninstall, no admin rights required)*, **or**
+   - **`OmniDL-v3.6.2-Windows.zip`** *(Portable — extract anywhere and launch `OmniDL.exe`)*.
 2. *(Optional)* Verify file integrity against `SHA256SUMS.txt`:
    ```powershell
-   Get-FileHash .\OmniDL-v3.6.1-Setup.exe -Algorithm SHA256
+   Get-FileHash .\OmniDL-v3.6.2-Setup.exe -Algorithm SHA256
    ```
 3. Launch **OmniDL** from Windows Search or your Desktop — `FFmpeg`, `FFprobe`, `Deno`, `yt-dlp`, `gallery-dl`, `curl-cffi`, and the modern WebView2 desktop interface work out of the box!
 
@@ -128,6 +128,7 @@ src/omnidl/
 ├── url_utils.py           # URL validation, @username story shorthand, platform & auto-mode detection
 ├── errors.py              # Structured error classification (StorageError, Auth, DRM, Geo, RateLimit)
 ├── config.py              # Atomic lock-protected JSON user configuration with corrupt-file backup
+├── validation.py          # Unified settings, proxy, browser-cookie & system-root path validation
 ├── doctor.py              # Environment & dependency diagnostics
 ├── cli.py                 # Rich CLI & interactive terminal wizard
 ├── desktop_entry.py       # Frozen Windows GUI entry point (Edge WebView2 + HiDPI v2)
@@ -177,8 +178,9 @@ python -m omnidl doctor                                                         
 ## Development, Tests & Building
 
 ```powershell
-# Lint & run automated test suite with coverage gate
+# Lint, type-check & run automated test suite with coverage gate
 python -m ruff check .
+python -m mypy src/omnidl
 python -m pytest --cov=omnidl --cov-report=term-missing --cov-fail-under=70 -q
 
 # Build & install OmniDL v3.6 as a native Windows App (%LOCALAPPDATA%\Programs\OmniDL)

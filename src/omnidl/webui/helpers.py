@@ -183,7 +183,7 @@ def _find_omnidl_hwnd(window_title: str) -> int:
         buf = ctypes.create_unicode_buffer(length + 1)
         u32.GetWindowTextW(cur_hwnd, buf, length + 1)
         title_text = buf.value or ""
-        if title_text.startswith("OmniDL"):
+        if title_text.startswith("OmniDL v"):
             found.append(int(cur_hwnd))
             return False
         return True

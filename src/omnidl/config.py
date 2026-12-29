@@ -12,40 +12,15 @@ import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
-from urllib.parse import urlparse
 
 from platformdirs import user_config_dir
 
 from .models import AudioFormat, DownloadMode, ImageFormat, VideoQuality, default_downloads_dir
+from .validation import coerce_bool as _coerce_bool
+from .validation import proxy_has_credentials
 
 _LOGGER = logging.getLogger("omnidl.config")
 _CONFIG_LOCK = threading.RLock()
-
-
-def proxy_has_credentials(proxy: str | None) -> bool:
-    """Return True if a proxy URL embeds a username or password."""
-    if not proxy or not isinstance(proxy, str):
-        return False
-    try:
-        parsed = urlparse(proxy.strip())
-        return bool(parsed.username or parsed.password)
-    except ValueError:
-        return "@" in proxy
-
-
-def _coerce_bool(val: Any, default: bool) -> bool:
-    if isinstance(val, bool):
-        return val
-    if isinstance(val, (int, float)):
-        return bool(val)
-    if isinstance(val, str):
-        low = val.strip().lower()
-        if low in ("1", "true", "yes", "on"):
-            return True
-        if low in ("0", "false", "no", "off", ""):
-            return False
-    return default
 
 
 def get_config_path() -> Path:

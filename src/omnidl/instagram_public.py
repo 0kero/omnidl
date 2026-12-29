@@ -358,7 +358,8 @@ def _fetch_embed_captioned_fallback(
                 except Exception:
                     continue
                 if isinstance(payload, dict):
-                    gql = payload.get("gql_data") if isinstance(payload.get("gql_data"), dict) else payload
+                    raw_gql = payload.get("gql_data")
+                    gql = raw_gql if isinstance(raw_gql, dict) else payload
                     album = parse_instagram_polaris_media(gql, shortcode=shortcode)
                     if album is not None:
                         return album

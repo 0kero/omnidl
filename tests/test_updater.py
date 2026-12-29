@@ -140,3 +140,40 @@ def test_check_for_app_update_handles_network_failure(
     assert res.update_available is False
     assert res.error is not None
     assert "unreachable" in res.error
+
+
+def test_per_engine_overlay_staleness_prunes_only_stale_engine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+    import sys
+
+    from omnidl.updater import get_overlay_dir
+
+    monkeypatch.setenv("OMNIDL_DATA_DIR", str(tmp_path / "data"))
+    overlay = get_overlay_dir()
+    (overlay / "yt_dlp").mkdir(parents=True)
+    (overlay / "yt_dlp" / "__init__.py").write_text("", encoding="utf-8")
+    (overlay / "gallery_dl").mkdir(parents=True)
+    (overlay / "gallery_dl" / "__init__.py").write_text("", encoding="utf-8")
+    (overlay / "manifest.json").write_text(
+        json.dumps({"yt_dlp_version": "2025.01.01", "gallery_dl_version": "1.99.0"}),
+        encoding="utf-8",
+    )
+
+    # Bundled yt-dlp is newer than overlay, while bundled gallery-dl is older than overlay
+    def _fake_bundled(dist_name: str, _overlay_str: str) -> str | None:
+        return "2026.12.12" if dist_name == "yt-dlp" else "1.30.0"
+
+    monkeypatch.setattr("omnidl.updater._get_bundled_dist_version", _fake_bundled)
+    try:
+        assert activate_engine_overlay() is True
+        assert not (overlay / "yt_dlp").exists()
+        assert (overlay / "gallery_dl").is_dir()
+        manifest = json.loads((overlay / "manifest.json").read_text(encoding="utf-8"))
+        assert "yt_dlp_version" not in manifest
+        assert manifest["gallery_dl_version"] == "1.99.0"
+    finally:
+        while str(overlay) in sys.path:
+            sys.path.remove(str(overlay))
+

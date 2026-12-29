@@ -9,18 +9,10 @@ import threading
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 from .models import AudioFormat, ClipRange, DownloadMode, DownloadRequest, ImageFormat, VideoQuality
 from .updater import get_data_dir
-
-
-def _proxy_has_credentials(proxy: str | None) -> bool:
-    """Return True if a proxy URL contains embedded username/password credentials."""
-    if not proxy:
-        return False
-    parsed = urlparse(proxy)
-    return bool(parsed.username or parsed.password or "@" in (parsed.netloc or ""))
+from .validation import proxy_has_credentials as _proxy_has_credentials
 
 
 def get_queue_db_path() -> Path:
@@ -190,25 +182,36 @@ class QueueStore:
         finally:
             conn.close()
 
+    SCHEMA_VERSION = 1
+
     def _init_db(self) -> None:
         with self._lock, self._connect(write=False) as conn:
             conn.execute("PRAGMA journal_mode = WAL")
         with self._lock, self._connect(write=True) as conn:
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS queue_items (
-                    position INTEGER NOT NULL,
-                    item_id TEXT PRIMARY KEY,
-                    url TEXT NOT NULL,
-                    platform TEXT NOT NULL,
-                    title TEXT NOT NULL DEFAULT '',
-                    status TEXT NOT NULL DEFAULT 'pending',
-                    progress_percent REAL NOT NULL DEFAULT 0.0,
-                    progress_message TEXT NOT NULL DEFAULT 'Queued',
-                    request_json TEXT NOT NULL
+            row = conn.execute("PRAGMA user_version").fetchone()
+            cur_ver = int(row[0]) if row else 0
+            if cur_ver < 1:
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS queue_items (
+                        position INTEGER NOT NULL,
+                        item_id TEXT PRIMARY KEY,
+                        url TEXT NOT NULL,
+                        platform TEXT NOT NULL,
+                        title TEXT NOT NULL DEFAULT '',
+                        status TEXT NOT NULL DEFAULT 'pending',
+                        progress_percent REAL NOT NULL DEFAULT 0.0,
+                        progress_message TEXT NOT NULL DEFAULT 'Queued',
+                        request_json TEXT NOT NULL
+                    )
+                    """
                 )
-                """
-            )
+                conn.execute(f"PRAGMA user_version = {self.SCHEMA_VERSION}")
+
+    def schema_version(self) -> int:
+        with self._lock, self._connect(write=False) as conn:
+            row = conn.execute("PRAGMA user_version").fetchone()
+            return int(row[0]) if row else 0
 
     def save_rows(self, rows: list[dict[str, Any]]) -> None:
         """Atomically replace persisted queue snapshot."""

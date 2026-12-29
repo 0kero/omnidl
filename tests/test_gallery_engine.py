@@ -1324,6 +1324,122 @@ def test_gallery_per_item_commit_keeps_completed_photos_on_cancel(
     assert not list(out_dir.glob(".omnidl_tmp_*"))
 
 
+def test_gallery_video_fallback_blocks_og_image_ig_video_validation_and_mid_carousel_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import re
+
+    import gallery_dl
+    from gallery_dl.extractor.common import Extractor
+    from gallery_dl.extractor.message import Message
+
+    from omnidl.instagram_public import PublicInstagramAlbum, PublicInstagramSlide
+
+    # 1. allow_web_image_fallback=False must NOT silently download webpage og:image as video fallback
+    monkeypatch.setattr(gallery_dl.extractor, "find", lambda url: None)
+    monkeypatch.setattr(
+        "omnidl.gallery_engine._extract_web_page_images",
+        lambda url, proxy=None: ("Cover Title", ["https://example.com/cover.jpg"]),
+    )
+    res_no_fb = download_gallery(
+        DownloadRequest(
+            url="https://example.com/video/SampleVid99",
+            mode=DownloadMode.IMAGE,
+            output_dir=tmp_path / "no_og",
+        ),
+        allow_web_image_fallback=False,
+    )
+    assert res_no_fb.success is False
+    assert not list((tmp_path / "no_og").glob("*.jpg"))
+
+    # 2. Public Instagram video stream rejects HTML error pages instead of saving corrupt .mp4
+    album_vid = PublicInstagramAlbum(
+        shortcode="SampleBadVid1",
+        title="Sample Video Post",
+        uploader="sample_creator",
+        slides=[
+            PublicInstagramSlide(index=1, url="https://example.com/expired_vid.mp4", is_video=True)
+        ],
+    )
+    monkeypatch.setattr(
+        "omnidl.gallery_engine.fetch_instagram_public_album",
+        lambda url, proxy=None: album_vid,
+    )
+
+    class _HtmlErrorResp:
+        headers = {"Content-Type": "text/html; charset=utf-8", "Content-Length": "42"}
+
+        def __enter__(self) -> _HtmlErrorResp:
+            return self
+
+        def __exit__(self, *a: object) -> None:
+            return None
+
+        def read(self, _n: int = -1) -> bytes:
+            return b"<html>403 expired</html>"
+
+    class _BadOpener:
+        def open(self, _req: object, timeout: float = 30.0) -> _HtmlErrorResp:
+            return _HtmlErrorResp()
+
+    monkeypatch.setattr("omnidl.gallery_engine._build_ssl_opener", lambda proxy=None: _BadOpener())
+    out_ig_bad = tmp_path / "ig_bad_vid"
+    res_bad_vid = download_gallery(
+        DownloadRequest(
+            url="https://www.instagram.com/p/SampleBadVid1/",
+            mode=DownloadMode.IMAGE,
+            output_dir=out_ig_bad,
+        ),
+        allow_web_image_fallback=False,
+    )
+    assert res_bad_vid.success is False
+    assert not list(out_ig_bad.rglob("*.mp4"))
+
+    # 3. Mid-carousel unexpected exception returns committed photos with warning (no Tier 2 duplication)
+    class _CrashOnSecondExtractor(Extractor):
+        category = "sample_crash"
+        subcategory = "post"
+        pattern = re.compile(r"https://example\.com/crash/(\w+)")
+
+        def items(self):
+            yield (Message.Directory, "", {"username": "sample_user", "title": "Crash Album"})
+            yield (
+                Message.Url,
+                "https://example.com/ok1.jpg",
+                {"username": "sample_user", "title": "Crash Album", "extension": "jpg", "filename": "1"},
+            )
+            raise RuntimeError("simulated network reset on photo 2")
+
+    class _OkDownloader:
+        def download(self, url: str, pathfmt: Any) -> bool:
+            pathfmt.build_path()
+            Path(pathfmt.realdirectory).mkdir(parents=True, exist_ok=True)
+            Path(pathfmt.temppath).write_bytes(b"valid-photo-1")
+            return True
+
+    monkeypatch.setattr(
+        gallery_dl.extractor, "find", lambda url: _CrashOnSecondExtractor.from_url(url)
+    )
+    monkeypatch.setattr(
+        gallery_dl.job.DownloadJob, "get_downloader", lambda self, s: _OkDownloader()
+    )
+    out_crash = tmp_path / "crash_album"
+    res_partial = download_gallery(
+        DownloadRequest(
+            url="https://example.com/crash/SampleCrash1",
+            mode=DownloadMode.IMAGE,
+            output_dir=out_crash,
+        )
+    )
+    assert res_partial.success is True
+    assert len(res_partial.output_files) == 1
+    assert res_partial.output_files[0].is_file()
+    assert res_partial.warning_message is not None
+    assert "1 item(s) could not be downloaded" in res_partial.warning_message
+    assert any("simulated network reset" in item for item in res_partial.failed_items)
+
+
+
 
 
 

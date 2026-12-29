@@ -30,7 +30,6 @@ from .config import (
     UserConfig,
     get_config_path,
     load_config,
-    proxy_has_credentials,
     reset_config,
     save_config,
 )
@@ -59,6 +58,13 @@ from .updater import (
     reset_engine_overlay,
 )
 from .url_utils import detect_platform, has_playlist_context, load_urls_from_file, normalize_url
+from .validation import (
+    validate_audio_bitrate,
+    validate_browser_cookies,
+    validate_concurrent_fragments,
+    validate_proxy_url,
+    validate_sponsorblock,
+)
 
 KNOWN_SUBCOMMANDS = frozenset(
     {"download", "inspect", "batch", "gui", "doctor", "config", "update", "history"}
@@ -408,7 +414,10 @@ def _request_from_args(args: argparse.Namespace, cfg: UserConfig, url: str = "")
     elif want_audio:
         mode = DownloadMode.AUDIO
     else:
-        mode = DownloadMode.VIDEO
+        try:
+            mode = DownloadMode(str(cfg.default_mode or "video").lower())
+        except ValueError:
+            mode = DownloadMode.VIDEO
     quality = VideoQuality.parse(args.quality)
     audio_format = AudioFormat.parse(args.audio_format)
     image_format = ImageFormat.parse(getattr(args, "image_format", cfg.default_image_format))
@@ -802,14 +811,6 @@ def _cmd_config(args: argparse.Namespace) -> int:
         int_fields = {"concurrent_fragments"}
         float_fields = {"last_update_check_ts", "last_app_update_check_ts"}
         list_fields = {"default_subtitle_langs"}
-        valid_proxy_schemes = (
-            "http://",
-            "https://",
-            "socks4://",
-            "socks4a://",
-            "socks5://",
-            "socks5h://",
-        )
         for pair in args.set_pairs:
             if "=" not in pair:
                 console.print(f"[red]Invalid --set format '{pair}'. Use KEY=VALUE.[/red]")
@@ -831,13 +832,7 @@ def _cmd_config(args: argparse.Namespace) -> int:
                     else:
                         raise ValueError(f"Invalid boolean '{val}' for '{key}'. Use true/false.")
                 elif key in int_fields:
-                    try:
-                        n_val = int(val)
-                    except ValueError as exc:
-                        raise ValueError(f"'{key}' must be an integer.") from exc
-                    if key == "concurrent_fragments" and not (1 <= n_val <= 16):
-                        raise ValueError("concurrent_fragments must be between 1 and 16.")
-                    setattr(cfg, key, n_val)
+                    setattr(cfg, key, validate_concurrent_fragments(val))
                 elif key in float_fields:
                     try:
                         setattr(cfg, key, float(val))
@@ -859,15 +854,7 @@ def _cmd_config(args: argparse.Namespace) -> int:
                 elif key == "default_audio_format":
                     setattr(cfg, key, AudioFormat.parse(val).value)
                 elif key == "default_audio_bitrate":
-                    raw_br = val.lower().rstrip("k")
-                    if raw_br in ("0", "vbr"):
-                        setattr(cfg, key, "0")
-                    elif raw_br.isdigit() and 32 <= int(raw_br) <= 512:
-                        setattr(cfg, key, raw_br)
-                    else:
-                        raise ValueError(
-                            f"Invalid audio bitrate '{val}'. Choose '0' (VBR) or 32–512 kbps."
-                        )
+                    setattr(cfg, key, validate_audio_bitrate(val))
                 elif key == "default_image_format":
                     setattr(cfg, key, ImageFormat.parse(val).value)
                 elif key == "default_rate_limit":
@@ -879,17 +866,8 @@ def _cmd_config(args: argparse.Namespace) -> int:
                 elif key == "default_proxy":
                     if val.lower() in ("none", "null", ""):
                         setattr(cfg, key, None)
-                    elif not val.lower().startswith(valid_proxy_schemes):
-                        raise ValueError(
-                            "default_proxy must start with http://, https://, socks4://, or socks5://."
-                        )
-                    elif proxy_has_credentials(val):
-                        raise ValueError(
-                            "Proxy credentials (user:pass@) cannot be saved in config.json for security. "
-                            "Pass --proxy per command instead."
-                        )
                     else:
-                        setattr(cfg, key, val)
+                        setattr(cfg, key, validate_proxy_url(val, allow_credentials=False))
                 elif key == "theme":
                     low = val.lower()
                     if low not in ("dark", "light"):
@@ -901,26 +879,15 @@ def _cmd_config(args: argparse.Namespace) -> int:
                         raise ValueError("palette must be 'indigo' (Graphite Indigo).")
                     setattr(cfg, key, low)
                 elif key == "cookies_from_browser":
-                    low = val.lower()
-                    if low in ("none", "null", ""):
+                    if val.lower() in ("none", "null", ""):
                         setattr(cfg, key, None)
                     else:
-                        base_browser, *rest = val.split(":", 1)
-                        b_low = base_browser.strip().lower()
-                        if b_low not in BROWSERS:
-                            raise ValueError(
-                                f"cookies_from_browser must be one of: {', '.join(BROWSERS)} (optional :Profile)."
-                            )
-                        prof = rest[0].strip() if rest else ""
-                        setattr(cfg, key, f"{b_low}:{prof}" if prof else b_low)
+                        setattr(cfg, key, validate_browser_cookies(val))
                 elif key == "sponsorblock":
-                    sb = val.lower()
-                    if sb in ("none", "null", "off", ""):
+                    if val.lower() in ("none", "null", "off", ""):
                         setattr(cfg, key, None)
-                    elif sb in ("mark", "remove"):
-                        setattr(cfg, key, sb)
                     else:
-                        raise ValueError("sponsorblock must be 'off', 'mark', or 'remove'.")
+                        setattr(cfg, key, validate_sponsorblock(val))
                 elif val.lower() in ("none", "null", ""):
                     setattr(cfg, key, None)
                 else:

@@ -8,5 +8,6 @@
 ## Windows & Engineering Conventions
 - **Subprocess Safety**: All `ffmpeg` / `ffprobe` subprocess calls must pass `stdin=subprocess.DEVNULL` and `creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)` so windowed `OmniDL.exe` and `pytest` never hit invalid stdio handles or flash console windows.
 - **Respect Running Desktop App**: If `build_desktop.py` encounters a file lock because `OmniDL.exe` is open, ask the user to close it rather than killing their process silently.
-- **Version Sync**: Keep `pyproject.toml` (`version`), `src/omnidl/__init__.py` (`__version__`), and `src/omnidl/updater.py` (`User-Agent`) in sync on every release.
-- **Verification**: Always run `python -m ruff check .` and `python -m pytest -q` after edits before rebuilding `OmniDL.exe` or tagging a release.
+- **Version Sync**: Keep `pyproject.toml` (`version`), `src/omnidl/__init__.py` (`__version__`), `src/omnidl/webui/static/index.html`, `installer/omnidl.iss`, and `CHANGELOG.md` in sync on every release.
+- **Verification**: Always run `python -m ruff check .`, `python -m mypy src/omnidl`, and `python -m pytest -q` after edits before rebuilding `OmniDL.exe` or tagging a release.
+- **Module-Aligned Tests**: Add new tests to the matching module test file (`tests/test_<module>.py`) rather than version-named grab-bag files.

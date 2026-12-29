@@ -81,3 +81,31 @@ def test_queue_add_many_validates_urls(tmp_path: Path) -> None:
     )
     assert len(added) == 2
     assert len(rejected) == 1
+
+
+def test_clear_finished_deletes_deferred_cookies_file(tmp_path: Path) -> None:
+    from omnidl.models import DownloadMode, DownloadRequest, DownloadResult
+    from omnidl.queue_store import QueueStore
+
+    ck = tmp_path / "sample_session_cookies.txt"
+    ck.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+
+    qm = QueueManager(
+        engine=type("_Eng", (), {})(),  # type: ignore[arg-type]
+        store=QueueStore(tmp_path / "q.db"),
+    )
+    req = DownloadRequest(
+        url="https://example.com/v1",
+        mode=DownloadMode.VIDEO,
+        output_dir=tmp_path,
+        cookies_file=ck,
+        auto_delete_cookies_file=True,
+    )
+    item = qm.add(req.url, req)
+    item.status = "completed"
+    item.result = DownloadResult(success=True, url=req.url, mode=DownloadMode.VIDEO)
+
+    removed = qm.clear_finished()
+    assert removed == 1
+    assert not ck.exists()
+

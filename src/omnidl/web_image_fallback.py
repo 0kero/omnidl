@@ -101,18 +101,17 @@ def convert_image_file(
                 return path
 
             # Skip exif_transpose for multi-frame animations because Pillow flattens it to 1 frame!
-            if not is_multi_frame:
-                img = ImageOps.exif_transpose(img)
+            work_img: Image.Image = img if is_multi_frame else ImageOps.exif_transpose(img)
             save_kwargs: dict[str, Any] = {}
-            out_img = img
+            out_img: Image.Image = work_img
             if target_format == ImageFormat.JPG:
-                if img.mode in ("RGBA", "LA", "P"):
-                    bg = Image.new("RGB", img.size, (255, 255, 255))
-                    rgba = img.convert("RGBA")
+                if work_img.mode in ("RGBA", "LA", "P"):
+                    bg = Image.new("RGB", work_img.size, (255, 255, 255))
+                    rgba = work_img.convert("RGBA")
                     bg.paste(rgba, mask=rgba.split()[-1])
                     out_img = bg
-                elif img.mode != "RGB":
-                    out_img = img.convert("RGB")
+                elif work_img.mode != "RGB":
+                    out_img = work_img.convert("RGB")
                 save_kwargs = {"quality": 95, "subsampling": 0, "optimize": True}
                 pil_fmt = "JPEG"
             elif target_format == ImageFormat.PNG:

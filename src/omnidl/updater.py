@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib.metadata
 import json
@@ -78,7 +79,8 @@ def _get_bundled_dist_version(dist_name: str, overlay_str: str) -> str | None:
     search_paths = [p for p in sys.path if p != overlay_str]
     try:
         for dist in importlib.metadata.distributions(path=search_paths):
-            name = (dist.metadata.get("Name") or "").lower().replace("_", "-")
+            raw_name = getattr(dist, "name", None) or dist.metadata["Name"] or ""
+            name = str(raw_name).lower().replace("_", "-")
             if name == dist_name.lower().replace("_", "-"):
                 return str(dist.version)
     except Exception:
@@ -86,24 +88,67 @@ def _get_bundled_dist_version(dist_name: str, overlay_str: str) -> str | None:
     return None
 
 
-def _overlay_is_stale(overlay: Path) -> bool:
-    """Return True if the overlay's yt-dlp or gallery-dl is strictly older than the bundled version."""
+def _remove_overlay_package(overlay: Path, top_dirs: tuple[str, ...], dist_prefixes: tuple[str, ...]) -> None:
+    for dname in top_dirs:
+        target = overlay / dname
+        if target.is_dir():
+            shutil.rmtree(target, ignore_errors=True)
+    with contextlib.suppress(OSError):
+        for entry in overlay.iterdir():
+            low = entry.name.lower()
+            if entry.is_dir() and low.endswith(".dist-info") and any(
+                low.startswith(p) for p in dist_prefixes
+            ):
+                shutil.rmtree(entry, ignore_errors=True)
+
+
+def _prune_stale_overlay_packages(overlay: Path) -> None:
+    """Remove only individual overlay engines that are strictly older than the bundled version.
+
+    Unlike disabling the entire overlay directory, pruning per-engine ensures a newer bundled
+    yt-dlp never downgrades a freshly updated gallery-dl overlay (and vice versa).
+    """
     manifest = _load_manifest()
+    changed = False
+
     overlay_ytdlp = manifest.get("yt_dlp_version")
     if overlay_ytdlp and (overlay / "yt_dlp").is_dir():
         bundled_ytdlp = _get_bundled_dist_version("yt-dlp", str(overlay))
         if bundled_ytdlp and is_newer_version(bundled_ytdlp, str(overlay_ytdlp)):
-            return True
+            _remove_overlay_package(
+                overlay,
+                ("yt_dlp", "yt_dlp_ejs"),
+                ("yt_dlp-", "yt-dlp-", "yt_dlp_ejs-", "yt-dlp-ejs-"),
+            )
+            manifest.pop("yt_dlp_version", None)
+            manifest.pop("yt_dlp_ejs_version", None)
+            changed = True
+
     overlay_gdl = manifest.get("gallery_dl_version")
     if overlay_gdl and (overlay / "gallery_dl").is_dir():
         bundled_gdl = _get_bundled_dist_version("gallery-dl", str(overlay))
         if bundled_gdl and is_newer_version(bundled_gdl, str(overlay_gdl)):
-            return True
-    return False
+            _remove_overlay_package(
+                overlay,
+                ("gallery_dl",),
+                ("gallery_dl-", "gallery-dl-"),
+            )
+            manifest.pop("gallery_dl_version", None)
+            changed = True
+
+    if changed:
+        with contextlib.suppress(OSError):
+            _save_manifest(manifest)
+
+
+def _overlay_is_stale(overlay: Path) -> bool:
+    """Prune stale per-engine overlay packages and return True if no live overlay engines remain."""
+    _prune_stale_overlay_packages(overlay)
+    return not ((overlay / "yt_dlp").is_dir() or (overlay / "gallery_dl").is_dir())
 
 
 def activate_engine_overlay() -> bool:
-    """Prepend the engine_updates overlay directory to sys.path unless bundled engine is newer."""
+    """Prepend the engine_updates overlay directory to sys.path while pruning any stale engines."""
     overlay = get_overlay_dir()
     overlay_str = str(overlay)
     if (overlay / "yt_dlp").is_dir() or (overlay / "gallery_dl").is_dir():

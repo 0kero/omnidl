@@ -431,6 +431,7 @@ class DownloadEngine:
                 on_progress=emit,
                 cancel_event=cancel_event,
                 started=started,
+                allow_web_image_fallback=False,
             )
             if gal_result.success or gal_result.error_category == "cancelled":
                 return _finish(gal_result)

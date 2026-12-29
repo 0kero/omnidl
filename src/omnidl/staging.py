@@ -16,11 +16,30 @@ import shutil
 import sys
 import time
 import uuid
+from ctypes import wintypes
 from pathlib import Path
+from typing import Any
 
 STAGING_DIR_PREFIX = ".omnidl_tmp_"
 _STAGING_ID_RE = re.compile(r"\s*__oid_[^/\\]+__")
 _STAGING_PID_RE = re.compile(r"^\.omnidl_tmp_(\d+)_")
+
+
+_WIN32_K32: Any | None = None
+
+
+def _get_win32_kernel32() -> Any:
+    global _WIN32_K32
+    if _WIN32_K32 is None:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        k32.GetExitCodeProcess.restype = wintypes.BOOL
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle.restype = wintypes.BOOL
+        _WIN32_K32 = k32
+    return _WIN32_K32
 
 
 def _is_pid_alive(pid: int) -> bool:
@@ -30,15 +49,15 @@ def _is_pid_alive(pid: int) -> bool:
         return True
     if sys.platform == "win32":
         try:
-            k32 = ctypes.windll.kernel32
+            k32 = _get_win32_kernel32()
             process_query_limited = 0x1000
             handle = k32.OpenProcess(process_query_limited, False, pid)
             if not handle:
                 return False
             try:
-                exit_code = ctypes.c_ulong(0)
+                exit_code = wintypes.DWORD(0)
                 if k32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
-                    return exit_code.value == 259  # STILL_ACTIVE
+                    return int(exit_code.value) == 259  # STILL_ACTIVE
                 return False
             finally:
                 k32.CloseHandle(handle)

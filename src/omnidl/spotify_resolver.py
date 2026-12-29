@@ -507,6 +507,25 @@ def fetch_spotify_metadata(
     )
 
 
+_TITLE_NOISE_RE = re.compile(
+    r"(?i)"
+    r"(?:\s*[\(\[]\s*(?:feat\.?|ft\.?|featuring|remaster(?:ed)?|deluxe|bonus\s+track|"
+    r"explicit|clean|radio\s+edit|single\s+version|album\s+version|original\s+mix|"
+    r"official\s+(?:audio|video|lyric\s+video|music\s+video)|hd|hq|\d{4}\s+remaster)[^\)\]]*[\)\]])"
+    r"|(?:\s*-\s*(?:remaster(?:ed)?(?:\s+\d{4})?|radio\s+edit|single\s+version|"
+    r"album\s+version|bonus\s+track|deluxe\s+edition|explicit|clean|from\s+.+)$)"
+)
+
+
+def _strip_title_noise(title: str) -> str:
+    cleaned = _TITLE_NOISE_RE.sub("", title)
+    return re.sub(r"\s+", " ", cleaned).strip(" -–—")
+
+
+def _has_non_latin(text: str) -> bool:
+    return any(ch.isalpha() and ord(ch) > 0x024F for ch in text)
+
+
 def score_youtube_candidate(track: SpotifyTrack, candidate: dict[str, Any]) -> float:
     """Score a YouTube search result against a Spotify track (higher = better match)."""
     score = 0.0
@@ -514,20 +533,32 @@ def score_youtube_candidate(track: SpotifyTrack, candidate: dict[str, Any]) -> f
     cand_channel = str(candidate.get("channel") or candidate.get("uploader") or "").lower()
     cand_dur = candidate.get("duration")
 
-    track_title_lower = track.title.lower()
+    track_title_lower = track.title.lower().strip()
+    core_title = _strip_title_noise(track_title_lower)
     primary_artist = track.artists[0].lower() if track.artists else ""
 
-    # 1. Title overlap
-    if track_title_lower in cand_title:
-        score += 35.0
+    # 1. Title overlap (exact full title wins first so e.g. 'Radio Edit' / 'Remix' beats generic version;
+    #    stripped core title + word overlap act as fallback and anti-mismatch gate)
+    title_score = 0.0
+    if track_title_lower and track_title_lower in cand_title:
+        title_score = 35.0
+    elif core_title and core_title in cand_title:
+        title_score = 28.0
     else:
-        words = [w for w in re.findall(r"\w+", track_title_lower) if len(w) > 2]
+        basis = core_title or track_title_lower
+        all_words = re.findall(r"\w+", basis)
+        words = [w for w in all_words if len(w) > 2] or [w for w in all_words if len(w) >= 2] or all_words
         if words:
             matched = sum(1 for w in words if w in cand_title)
-            score += 25.0 * (matched / len(words))
+            if matched > 0:
+                title_score = 25.0 * (matched / len(words))
+    score += title_score
 
     # 2. Artist presence
-    if primary_artist and (primary_artist in cand_title or primary_artist in cand_channel):
+    artist_matched = bool(
+        primary_artist and (primary_artist in cand_title or primary_artist in cand_channel)
+    )
+    if artist_matched:
         score += 25.0
 
     # 3. Official / Topic channel preference
@@ -539,18 +570,34 @@ def score_youtube_candidate(track: SpotifyTrack, candidate: dict[str, Any]) -> f
         score += 10.0
 
     # 4. Duration proximity (crucial to avoid 1-hour loops, reactions, or clips)
+    dur_diff: float | None = None
     if track.duration_seconds and isinstance(cand_dur, (int, float)) and cand_dur > 0:
-        diff = abs(float(cand_dur) - track.duration_seconds)
-        if diff <= 5:
+        dur_diff = abs(float(cand_dur) - track.duration_seconds)
+        if dur_diff <= 5:
             score += 40.0
-        elif diff <= 15:
+        elif dur_diff <= 15:
             score += 28.0
-        elif diff <= 30:
+        elif dur_diff <= 30:
             score += 10.0
-        elif diff > 90:
+        elif dur_diff > 90:
             score -= 45.0
         else:
             score -= 15.0
+
+    # Hard title gate: never accept an unrelated video or a different song by the same artist
+    # purely because duration or Topic channel boosted the score.
+    # Smart cross-script exception: non-Latin Spotify title (e.g. Arabic/Japanese) transliterated to
+    # Latin on YouTube is still accepted when artist matches and duration is within 10 seconds.
+    if title_score <= 0.0:
+        cross_script_match = (
+            _has_non_latin(track_title_lower)
+            and not _has_non_latin(cand_title)
+            and artist_matched
+            and dur_diff is not None
+            and dur_diff <= 10.0
+        )
+        if not cross_script_match:
+            return -100.0
 
     # 5. Penalize covers/reactions/nightcore using whole-word boundaries (won't penalize "Discover" or "Recovery")
     for _kw, pat in _UNWANTED_MATCH_PATTERNS:
@@ -600,10 +647,13 @@ def apply_spotify_tags(
     track: SpotifyTrack,
     *,
     cover_bytes: bytes | None = None,
+    write_metadata: bool = True,
 ) -> bool:
-    """Write Spotify's title, artist, album, track number, and cover art via Mutagen."""
+    """Write Spotify's title, artist, album, track number, and/or cover art via Mutagen."""
     if not file_path.is_file():
         return False
+    if not write_metadata and not cover_bytes:
+        return True
     ext = file_path.suffix.lower()
     try:
         if ext == ".mp3":
@@ -614,13 +664,14 @@ def apply_spotify_tags(
                 tags = ID3(str(file_path))
             except id3_error:
                 tags = ID3()
-            tags.setall("TIT2", [TIT2(encoding=3, text=track.title)])
-            if track.artists:
-                tags.setall("TPE1", [TPE1(encoding=3, text=track.artist_display)])
-            if track.album:
-                tags.setall("TALB", [TALB(encoding=3, text=track.album)])
-            if track.track_number:
-                tags.setall("TRCK", [TRCK(encoding=3, text=str(track.track_number))])
+            if write_metadata:
+                tags.setall("TIT2", [TIT2(encoding=3, text=track.title)])
+                if track.artists:
+                    tags.setall("TPE1", [TPE1(encoding=3, text=track.artist_display)])
+                if track.album:
+                    tags.setall("TALB", [TALB(encoding=3, text=track.album)])
+                if track.track_number:
+                    tags.setall("TRCK", [TRCK(encoding=3, text=str(track.track_number))])
             if cover_bytes:
                 mime = "image/png" if cover_bytes.startswith(b"\x89PNG") else "image/jpeg"
                 tags.setall(
@@ -634,13 +685,14 @@ def apply_spotify_tags(
             from mutagen.mp4 import MP4, MP4Cover
 
             audio = MP4(str(file_path))
-            audio["\xa9nam"] = [track.title]
-            if track.artists:
-                audio["\xa9ART"] = [track.artist_display]
-            if track.album:
-                audio["\xa9alb"] = [track.album]
-            if track.track_number:
-                audio["trkn"] = [(track.track_number, 0)]
+            if write_metadata:
+                audio["\xa9nam"] = [track.title]
+                if track.artists:
+                    audio["\xa9ART"] = [track.artist_display]
+                if track.album:
+                    audio["\xa9alb"] = [track.album]
+                if track.track_number:
+                    audio["trkn"] = [(track.track_number, 0)]
             if cover_bytes:
                 fmt = (
                     MP4Cover.FORMAT_PNG
@@ -654,22 +706,23 @@ def apply_spotify_tags(
         if ext == ".flac":
             from mutagen.flac import FLAC, Picture
 
-            audio = FLAC(str(file_path))
-            audio["title"] = track.title
-            if track.artists:
-                audio["artist"] = track.artist_display
-            if track.album:
-                audio["album"] = track.album
-            if track.track_number:
-                audio["tracknumber"] = str(track.track_number)
+            flac_audio = FLAC(str(file_path))
+            if write_metadata:
+                flac_audio["title"] = track.title
+                if track.artists:
+                    flac_audio["artist"] = track.artist_display
+                if track.album:
+                    flac_audio["album"] = track.album
+                if track.track_number:
+                    flac_audio["tracknumber"] = str(track.track_number)
             if cover_bytes:
                 pic = Picture()
                 pic.type = 3
                 pic.mime = "image/png" if cover_bytes.startswith(b"\x89PNG") else "image/jpeg"
                 pic.data = cover_bytes
-                audio.clear_pictures()
-                audio.add_picture(pic)
-            audio.save()
+                flac_audio.clear_pictures()
+                flac_audio.add_picture(pic)
+            flac_audio.save()
             return True
 
         if ext == ".opus":
@@ -678,23 +731,24 @@ def apply_spotify_tags(
             from mutagen.flac import Picture
             from mutagen.oggopus import OggOpus
 
-            audio = OggOpus(str(file_path))
-            audio["title"] = track.title
-            if track.artists:
-                audio["artist"] = track.artist_display
-            if track.album:
-                audio["album"] = track.album
-            if track.track_number:
-                audio["tracknumber"] = str(track.track_number)
+            opus_audio = OggOpus(str(file_path))
+            if write_metadata:
+                opus_audio["title"] = track.title
+                if track.artists:
+                    opus_audio["artist"] = track.artist_display
+                if track.album:
+                    opus_audio["album"] = track.album
+                if track.track_number:
+                    opus_audio["tracknumber"] = str(track.track_number)
             if cover_bytes:
                 pic = Picture()
                 pic.type = 3
                 pic.mime = "image/png" if cover_bytes.startswith(b"\x89PNG") else "image/jpeg"
                 pic.data = cover_bytes
-                audio["metadata_block_picture"] = [
+                opus_audio["metadata_block_picture"] = [
                     base64.b64encode(pic.write()).decode("ascii")
                 ]
-            audio.save()
+            opus_audio.save()
             return True
     except Exception:
         return False

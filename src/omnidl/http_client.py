@@ -34,7 +34,7 @@ def _parse_ip_literal(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Addres
 def _is_disallowed_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
-    return not ip.is_global
+    return (not ip.is_global) or ip.is_multicast
 
 
 def _host_in_allowlist(host: str, allowed_hosts: tuple[str, ...]) -> bool:
@@ -81,7 +81,7 @@ def validate_http_url(
             except OSError:
                 infos = []
             for info in infos:
-                addr_str = info[4][0]
+                addr_str = str(info[4][0])
                 resolved_ip = _parse_ip_literal(addr_str)
                 if resolved_ip is not None and _is_disallowed_ip(resolved_ip):
                     raise ValueError(
@@ -161,8 +161,8 @@ class SafeOpenerDirector(urllib.request.OpenerDirector):
     def open(
         self,
         fullurl: str | urllib.request.Request,
-        data: bytes | None = None,
-        timeout: float | None = socket._GLOBAL_DEFAULT_TIMEOUT,  # type: ignore[assignment]
+        data: Any = None,
+        timeout: float | None = None,
     ) -> Any:
         url_str = fullurl.full_url if isinstance(fullurl, urllib.request.Request) else str(fullurl)
         validate_http_url(
@@ -172,6 +172,8 @@ class SafeOpenerDirector(urllib.request.OpenerDirector):
             allowed_hosts=self._allowed_hosts,
             resolve_dns=self._resolve_dns,
         )
+        if timeout is None:
+            return super().open(fullurl, data=data)
         return super().open(fullurl, data=data, timeout=timeout)
 
 

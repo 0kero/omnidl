@@ -121,6 +121,8 @@ def launch_modern_gui() -> None:
         background_color=bg_color,
         text_select=True,
     )
+    if window is None:
+        raise RuntimeError("pywebview failed to create the OmniDL desktop window.")
     bridge.attach_window(window)
 
     def _on_shown() -> None:

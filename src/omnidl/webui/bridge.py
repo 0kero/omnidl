@@ -25,6 +25,7 @@ from ..service import (
 )
 from ..updater import should_run_weekly_check
 from ..url_utils import detect_platform, normalize_url, parse_playlist_items
+from ..validation import validate_output_dir
 from .helpers import (
     BLOCKED_OPEN_EXTENSIONS as _BLOCKED_OPEN_EXTENSIONS,
 )
@@ -772,6 +773,8 @@ class WebUIBridge:
                 "error": "ffmpeg_location cannot be modified from the WebUI for security.",
             }
         try:
+            if "output_dir" in patch:
+                validate_output_dir(patch["output_dir"], block_system_roots=True)
             updated = self._service.update_settings(patch)
             if "theme" in patch or "palette" in patch:
                 apply_windows_titlebar_theme(

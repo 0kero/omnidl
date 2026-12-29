@@ -475,7 +475,10 @@ def test_updater_blocks_shadowing_untrusted_host_stale_overlay_and_preserves_gdl
     overlay = tmp_path / "engine_updates"
     (overlay / "yt_dlp").mkdir(parents=True)
     (overlay / "manifest.json").write_text(json.dumps({"yt_dlp_version": "2020.01.01"}), encoding="utf-8")
-    monkeypatch.setattr("omnidl.updater._get_bundled_dist_version", lambda _d, _o: "2026.12.12")
+    monkeypatch.setattr(
+        "omnidl.updater._get_bundled_dist_version",
+        lambda d, _o: "2026.12.12" if d == "yt-dlp" else "1.30.0",
+    )
     assert activate_engine_overlay() is False
 
     # 5. Partial update preserves existing gallery_dl inside overlay

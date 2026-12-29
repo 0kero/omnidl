@@ -83,6 +83,7 @@ _LOGGER = logging.getLogger("omnidl.gallery")
 _GALLERY_LOCK = threading.RLock()
 
 _PROBE_MAX_ITEMS = 200
+_MAX_PUBLIC_VIDEO_BYTES = 500 * 1024 * 1024
 _VIDEO_EXTS = frozenset({"mp4", "webm", "mov", "mkv", "m4v"})
 _AUDIO_EXTS = frozenset({"m4a", "mp3", "opus", "aac", "ogg", "wav", "flac"})
 
@@ -617,14 +618,46 @@ def _download_instagram_public_album(
                 out_v = staged_target_dir / f"{sanitize_filename(stem, max_length=120)}.mp4"
                 tmp_v = out_v.with_suffix(".mp4.part")
                 try:
-                    with opener.open(req_v, timeout=30.0) as resp, tmp_v.open("wb") as fh:
-                        while True:
-                            if cancel_event is not None and cancel_event.is_set():
-                                raise DownloadCancelledError("Download cancelled by user.")
-                            chunk = resp.read(64 * 1024)
-                            if not chunk:
-                                break
-                            fh.write(chunk)
+                    with opener.open(req_v, timeout=30.0) as resp:
+                        ctype = (resp.headers.get("Content-Type") or "").lower()
+                        if ctype and any(
+                            ctype.startswith(bad)
+                            for bad in ("text/", "application/json", "application/xml", "image/")
+                        ):
+                            raise ValueError(
+                                f"Unexpected Content-Type '{ctype}' for Instagram video stream."
+                            )
+                        expected_len = 0
+                        raw_cl = resp.headers.get("Content-Length")
+                        if raw_cl:
+                            try:
+                                expected_len = int(raw_cl)
+                            except ValueError:
+                                expected_len = 0
+                            if expected_len <= 0:
+                                raise ValueError("Instagram video response has empty Content-Length.")
+                            if expected_len > _MAX_PUBLIC_VIDEO_BYTES:
+                                raise ValueError(
+                                    f"Instagram video exceeds size cap ({expected_len} bytes)."
+                                )
+                        bytes_written = 0
+                        with tmp_v.open("wb") as fh:
+                            while True:
+                                if cancel_event is not None and cancel_event.is_set():
+                                    raise DownloadCancelledError("Download cancelled by user.")
+                                chunk = resp.read(64 * 1024)
+                                if not chunk:
+                                    break
+                                bytes_written += len(chunk)
+                                if bytes_written > _MAX_PUBLIC_VIDEO_BYTES:
+                                    raise ValueError("Instagram video stream exceeded size cap.")
+                                fh.write(chunk)
+                        if bytes_written <= 0:
+                            raise ValueError("Instagram video stream returned 0 bytes.")
+                        if expected_len > 0 and bytes_written < expected_len:
+                            raise ValueError(
+                                f"Truncated Instagram video ({bytes_written} < {expected_len} bytes)."
+                            )
                     tmp_v.replace(out_v)
                 except Exception:
                     tmp_v.unlink(missing_ok=True)
@@ -672,6 +705,35 @@ def _download_instagram_public_album(
     except DownloadCancelledError:
         uncommitted = [p for p in local_saved if p not in committed_local]
         _cleanup_new_files(uncommitted, existing_snapshot)
+        raise
+    except Exception as exc:
+        if committed_local:
+            uncommitted = [p for p in local_saved if p not in committed_local]
+            _cleanup_new_files(uncommitted, existing_snapshot)
+            warn = (
+                f"Saved {len(committed_local)} of {total} Instagram item(s) before an error occurred: "
+                f"{exc}"
+            )
+            emit(
+                ProgressEvent(
+                    status="finished",
+                    percent=100.0,
+                    filename=committed_local[0].name,
+                    message=warn,
+                )
+            )
+            return DownloadResult(
+                success=True,
+                url=url,
+                mode=_resolve_result_mode(request.mode, committed_local),
+                platform="Instagram",
+                title=pub_album.title,
+                output_files=list(committed_local),
+                extractor_used="omnidl-instagram-public",
+                elapsed_seconds=time.monotonic() - t0,
+                warning_message=warn,
+                failed_items=[str(exc)],
+            )
         raise
 
 
@@ -757,7 +819,9 @@ def probe_gallery(
                     for lg in probe_loggers:
                         lg.addHandler(log_cap)
                     try:
-                        class _ProbeJob(gdl.job.Job):
+                        _base_probe_job: Any = gdl.job.Job
+
+                        class _ProbeJob(_base_probe_job):
                             def handle_directory(self, kwdict: dict[str, Any]) -> None:
                                 nonlocal title, uploader
                                 if not uploader:
@@ -917,6 +981,7 @@ def download_gallery(
     on_progress: Callable[[ProgressEvent], None] | None = None,
     cancel_event: threading.Event | None = None,
     started: float | None = None,
+    allow_web_image_fallback: bool = True,
 ) -> DownloadResult:
     """Download images/albums/stories via gallery-dl + public Instagram & direct-image fallback."""
     t0 = time.monotonic() if started is None else started
@@ -1112,7 +1177,9 @@ def download_gallery(
                             ext_obj.initialize = _wrapped_ext_init
                         _hook_session(getattr(ext_obj, "session", None))
 
-                        class _OmniDLGalleryJob(gdl.job.DownloadJob):
+                        _base_dl_job: Any = gdl.job.DownloadJob
+
+                        class _OmniDLGalleryJob(_base_dl_job):
                             def get_downloader(self, scheme: str) -> Any:
                                 dl = super().get_downloader(scheme)
                                 if (
@@ -1412,6 +1479,33 @@ def download_gallery(
                 url, request.mode, platform, extractor_used, t0, output_files=committed_files
             )
         except Exception as exc:
+            if committed_files:
+                uncommitted = [p for p in saved_files if p not in committed_files]
+                _cleanup_new_files(uncommitted, existing_snapshot)
+                warn = (
+                    f"Saved {len(committed_files)} file(s) before an error interrupted the gallery: "
+                    f"{exc}"
+                )
+                _emit(
+                    ProgressEvent(
+                        status="finished",
+                        percent=100.0,
+                        filename=committed_files[0].name,
+                        message=warn,
+                    )
+                )
+                return DownloadResult(
+                    success=True,
+                    url=url,
+                    mode=_resolve_result_mode(request.mode, committed_files),
+                    platform=platform,
+                    title=title_captured or f"{platform} Gallery",
+                    output_files=list(committed_files),
+                    extractor_used=extractor_used,
+                    elapsed_seconds=time.monotonic() - t0,
+                    warning_message=warn,
+                    failed_items=[str(exc)],
+                )
             saved_files.clear()
             last_error_msg = str(exc)
 
@@ -1437,7 +1531,20 @@ def download_gallery(
             except Exception:
                 pass
 
-        # Tier 2: Direct image URL or webpage OpenGraph image download inside staging_dir (skip in Audio Only mode)
+        # Tier 2: Direct image URL or webpage OpenGraph image download inside staging_dir
+        # (skip in Audio Only mode or when invoked as a Video fallback so cover art never masquerades as a video)
+        if not allow_web_image_fallback:
+            return DownloadResult(
+                success=False,
+                url=url,
+                mode=request.mode,
+                platform=platform,
+                extractor_used=extractor_used,
+                elapsed_seconds=time.monotonic() - t0,
+                error_category="unavailable",
+                error_message=last_error_msg or f"No gallery media found on {platform}.",
+            )
+
         if request.mode == DownloadMode.AUDIO:
             return DownloadResult(
                 success=False,
@@ -1542,6 +1649,34 @@ def download_gallery(
                 url, request.mode, platform, extractor_used, t0, output_files=committed_files
             )
         except Exception as exc:
+            if committed_files:
+                uncommitted = [p for p in saved_files if p not in committed_files]
+                _cleanup_new_files(uncommitted, existing_snapshot)
+                warn = (
+                    f"Saved {len(committed_files)} image(s) before an error occurred: {exc}"
+                )
+                _emit(
+                    ProgressEvent(
+                        status="finished",
+                        percent=100.0,
+                        filename=committed_files[0].name,
+                        message=warn,
+                    )
+                )
+                return DownloadResult(
+                    success=True,
+                    url=url,
+                    mode=DownloadMode.IMAGE,
+                    platform=platform,
+                    title=title_captured or f"{platform} Gallery",
+                    output_files=list(committed_files),
+                    extractor_used="omnidl-direct-image"
+                    if is_direct_image_url(url)
+                    else "omnidl-web-image",
+                    elapsed_seconds=time.monotonic() - t0,
+                    warning_message=warn,
+                    failed_items=[str(exc)],
+                )
             if not last_error_msg:
                 last_error_msg = str(exc)
 

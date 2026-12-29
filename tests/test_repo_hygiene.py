@@ -81,3 +81,15 @@ def test_core_governance_files_and_clean_readme():
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     assert "Add your screenshots" not in readme
     assert "docs/screenshots/" not in readme
+
+    version = _read_pyproject_version()
+    changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert f"## [{version}]" in changelog
+
+    iss = (REPO_ROOT / "installer" / "omnidl.iss").read_text(encoding="utf-8")
+    assert "function InitializeSetup(): Boolean;" in iss
+
+    release_yml = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    assert "python -m mypy src/omnidl" in release_yml
+    assert "prerelease:" in release_yml
+

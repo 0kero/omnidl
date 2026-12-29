@@ -189,11 +189,19 @@ def run_spotify_download(
                 cover_bytes = cover_cache[track.cover_url]
             for file_path in out.output_files:
                 if request.embed_metadata or request.embed_thumbnail:
-                    apply_tags_fn(
-                        file_path,
-                        track,
-                        cover_bytes=cover_bytes if request.embed_thumbnail else None,
-                    )
+                    tag_cover = cover_bytes if request.embed_thumbnail else None
+                    if request.embed_metadata:
+                        apply_tags_fn(file_path, track, cover_bytes=tag_cover)
+                    else:
+                        try:
+                            apply_tags_fn(
+                                file_path,
+                                track,
+                                cover_bytes=tag_cover,
+                                write_metadata=False,
+                            )
+                        except TypeError:
+                            apply_tags_fn(file_path, track, cover_bytes=tag_cover)
                 saved_files.append(file_path)
         elif isinstance(out, DownloadResult) and out.success and out.skipped:
             skipped_tracks += 1
@@ -218,6 +226,7 @@ def run_spotify_download(
                 extractor_used="omnidl-spotify+youtube",
                 elapsed_seconds=time.monotonic() - started,
                 skipped=True,
+                warning_message=collection.truncated_limit_note,
             )
         if last_download_error is not None:
             return failure_result_fn(url, request, "Spotify", started, last_download_error)
@@ -234,14 +243,17 @@ def run_spotify_download(
         )
 
     succeeded_tracks = max(0, total_tracks - len(failed_tracks))
-    warning_msg: str | None = None
+    warning_parts: list[str] = []
     if failed_tracks:
         preview = ", ".join(failed_tracks[:5])
         more = f" (+{len(failed_tracks) - 5} more)" if len(failed_tracks) > 5 else ""
-        warning_msg = (
+        warning_parts.append(
             f"Downloaded {succeeded_tracks} of {total_tracks} Spotify tracks "
             f"({len(failed_tracks)} failed): {preview}{more}"
         )
+    if collection.truncated_limit_note:
+        warning_parts.append(collection.truncated_limit_note)
+    warning_msg: str | None = " — ".join(warning_parts) if warning_parts else None
 
     on_progress(
         ProgressEvent(

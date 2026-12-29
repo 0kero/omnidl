@@ -65,7 +65,14 @@ def _pick_best_audio(formats: list[FormatOption], *, prefer_m4a: bool = False) -
         m4as = [f for f in audios if f.ext == "m4a" or (f.acodec or "").startswith("mp4a")]
         if m4as:
             audios = m4as
-    return max(audios, key=lambda f: (f.abr or f.tbr or 0.0, f.filesize_bytes or 0))
+    return max(
+        audios,
+        key=lambda f: (
+            int(bool(f.filesize_bytes and f.filesize_is_exact)),
+            f.abr or f.tbr or 0.0,
+            f.filesize_bytes or 0,
+        ),
+    )
 
 
 def _pick_best_video(
@@ -94,7 +101,13 @@ def _pick_best_video(
 
     return max(
         videos,
-        key=lambda f: (f.height or 0, f.fps or 0.0, f.vbr or f.tbr or 0.0, f.filesize_bytes or 0),
+        key=lambda f: (
+            f.height or 0,
+            f.fps or 0.0,
+            int(bool(f.filesize_bytes and f.filesize_is_exact)),
+            f.vbr or f.tbr or 0.0,
+            f.filesize_bytes or 0,
+        ),
     )
 
 
