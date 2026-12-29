@@ -204,11 +204,15 @@
     const statusEl = $("videoSubsStatus");
     const chipsEl = $("videoSubsChips");
     const autoSel = $("videoAutoSubAddSelect");
+    const cookieNotice = $("autoSubCookieNotice");
     if (!bar) return;
 
     const show = state.mode === "video" && $("subsChk").checked && Boolean(state.lastInfo);
     bar.classList.toggle("hidden", !show);
-    if (!show) return;
+    if (!show) {
+      if (cookieNotice) cookieNotice.classList.add("hidden");
+      return;
+    }
 
     const tracks = getAvailableTracksForVideo(state.lastInfo);
     const allAuto = Array.isArray(state.lastInfo.auto_subtitles) ? state.lastInfo.auto_subtitles : [];
@@ -216,6 +220,7 @@
       statusEl.textContent = "No subtitles available on this video — video will download cleanly without subtitles.";
       chipsEl.innerHTML = "";
       if (autoSel) autoSel.classList.add("hidden");
+      if (cookieNotice) cookieNotice.classList.add("hidden");
       return;
     }
 
@@ -282,6 +287,17 @@
         renderVideoSubtitlesBar();
       });
     });
+
+    if (cookieNotice) {
+      const hasAutoTransSelected = tracks.some(
+        (t) => t.kind === "auto-tr" && state.videoSelectedSubLangs.has(t.code)
+      );
+      const cookieVal = ($("cookiesSelect") && $("cookiesSelect").value) || "none";
+      const hasCookies =
+        (cookieVal === "file" && Boolean(state.cookiesFile)) ||
+        (cookieVal !== "none" && cookieVal !== "file");
+      cookieNotice.classList.toggle("hidden", !(hasAutoTransSelected && !hasCookies));
+    }
   }
 
   // ------------------------------------------------------------------
@@ -659,6 +675,7 @@
         $("cookiesSelect").value = "none";
         $("deleteCookiesChk").checked = false;
         $("cookieSecurityRow").classList.add("hidden");
+        renderVideoSubtitlesBar();
         showToast("cookies.txt deleted automatically for security", "warn");
       }
 
@@ -909,12 +926,14 @@
         $("cookieSecurityRow").classList.add("hidden");
         if ($("urlInput").value.trim()) runInspect(undefined, true);
       }
+      renderVideoSubtitlesBar();
     });
     $("clearCookiesFileBtn").addEventListener("click", () => {
       state.cookiesFile = null;
       $("cookiesSelect").value = "none";
       $("deleteCookiesChk").checked = false;
       $("cookieSecurityRow").classList.add("hidden");
+      renderVideoSubtitlesBar();
       if ($("urlInput").value.trim()) runInspect(undefined, true);
     });
 
