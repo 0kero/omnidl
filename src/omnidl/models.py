@@ -229,6 +229,7 @@ class FormatOption:
     tbr: float | None = None
     filesize_bytes: int | None = None
     filesize_is_exact: bool = False
+    protocol: str | None = None
     note: str = ""
 
     @property
@@ -238,6 +239,10 @@ class FormatOption:
     @property
     def is_video(self) -> bool:
         return self.vcodec not in (None, "none")
+
+    @property
+    def is_video_only(self) -> bool:
+        return self.is_video and (self.acodec in (None, "none"))
 
 
 @dataclass

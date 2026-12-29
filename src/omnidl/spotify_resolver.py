@@ -7,7 +7,9 @@ with Spotify's official metadata and cover art.
 
 from __future__ import annotations
 
+import io
 import json
+import logging
 import re
 import urllib.parse
 import urllib.request
@@ -19,6 +21,8 @@ from bs4 import BeautifulSoup
 
 from .fallback_extractor import DEFAULT_USER_AGENT
 from .web_image_fallback import build_ssl_opener
+
+_LOGGER = logging.getLogger("omnidl.spotify")
 
 _SPOTIFY_URL_RE = re.compile(
     r"https?://(?:open|play)\.spotify\.com/(?:intl-[a-z-]+/)?(track|album|playlist)/([A-Za-z0-9]+)",
@@ -481,6 +485,25 @@ def fetch_spotify_metadata(
             )
         ):
             _paginate_spotify_playlist(collection, access_token, proxy=proxy)
+        if not collection.cover_url or any(not t.cover_url for t in collection.tracks):
+            try:
+                oembed_url = (
+                    "https://open.spotify.com/oembed?url="
+                    + urllib.parse.quote(f"https://open.spotify.com/{kind}/{spotify_id}", safe="")
+                )
+                _, oembed_raw = _http_get_text(oembed_url, proxy=proxy, timeout=10.0)
+                oembed_data = json.loads(oembed_raw)
+                fb_thumb = (
+                    oembed_data.get("thumbnail_url") if isinstance(oembed_data, dict) else None
+                )
+                if isinstance(fb_thumb, str) and fb_thumb.startswith(("http://", "https://")):
+                    if not collection.cover_url:
+                        collection.cover_url = fb_thumb
+                    for tr in collection.tracks:
+                        if not tr.cover_url:
+                            tr.cover_url = fb_thumb
+            except Exception as exc:
+                _LOGGER.debug("Spotify oEmbed cover fallback failed for %s: %s", spotify_id, exc)
         return collection
 
     # Fallback: official oEmbed (works for single tracks)
@@ -517,6 +540,61 @@ _TITLE_NOISE_RE = re.compile(
 )
 
 
+_TITLE_STOPWORDS = frozenset(
+    {
+        "the",
+        "and",
+        "for",
+        "you",
+        "your",
+        "with",
+        "from",
+        "this",
+        "that",
+        "into",
+        "are",
+        "was",
+        "not",
+        "but",
+        "all",
+        "our",
+        "her",
+        "his",
+        "she",
+        "out",
+        "one",
+        "can",
+        "will",
+        "just",
+        "like",
+        "what",
+        "when",
+        "who",
+        "why",
+        "how",
+        "feat",
+        "ft",
+        "remix",
+        "version",
+        "edit",
+        "mix",
+        "official",
+        "audio",
+        "video",
+        "في",
+        "من",
+        "على",
+        "عن",
+        "مع",
+        "الى",
+        "إلى",
+        "يا",
+        "ما",
+        "لا",
+    }
+)
+
+
 def _strip_title_noise(title: str) -> str:
     cleaned = _TITLE_NOISE_RE.sub("", title)
     return re.sub(r"\s+", " ", cleaned).strip(" -–—")
@@ -524,6 +602,12 @@ def _strip_title_noise(title: str) -> str:
 
 def _has_non_latin(text: str) -> bool:
     return any(ch.isalpha() and ord(ch) > 0x024F for ch in text)
+
+
+def _phrase_in_text(phrase: str, text: str) -> bool:
+    if not phrase or not text:
+        return False
+    return bool(re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", text))
 
 
 def score_youtube_candidate(track: SpotifyTrack, candidate: dict[str, Any]) -> float:
@@ -538,20 +622,28 @@ def score_youtube_candidate(track: SpotifyTrack, candidate: dict[str, Any]) -> f
     primary_artist = track.artists[0].lower() if track.artists else ""
 
     # 1. Title overlap (exact full title wins first so e.g. 'Radio Edit' / 'Remix' beats generic version;
-    #    stripped core title + word overlap act as fallback and anti-mismatch gate)
+    #    whole-word + stopword-aware overlap prevents unrelated songs sharing only 'the'/'you' from passing)
+    cand_words = set(re.findall(r"\w+", cand_title))
     title_score = 0.0
-    if track_title_lower and track_title_lower in cand_title:
+    if _phrase_in_text(track_title_lower, cand_title):
         title_score = 35.0
-    elif core_title and core_title in cand_title:
+    elif core_title and _phrase_in_text(core_title, cand_title):
         title_score = 28.0
     else:
         basis = core_title or track_title_lower
         all_words = re.findall(r"\w+", basis)
-        words = [w for w in all_words if len(w) > 2] or [w for w in all_words if len(w) >= 2] or all_words
-        if words:
-            matched = sum(1 for w in words if w in cand_title)
-            if matched > 0:
-                title_score = 25.0 * (matched / len(words))
+        meaningful = [w for w in all_words if len(w) > 2 and w not in _TITLE_STOPWORDS]
+        if meaningful:
+            matched = sum(1 for w in meaningful if w in cand_words)
+            ratio = matched / len(meaningful)
+            if matched >= 1 and ratio >= 0.5:
+                title_score = 25.0 * ratio
+        elif all_words:
+            # Title consists entirely of short/stop words (e.g. "You and Me" or "Go"): require strong overlap
+            matched = sum(1 for w in all_words if w in cand_words)
+            ratio = matched / len(all_words)
+            if matched >= 1 and ratio >= 0.6:
+                title_score = 25.0 * ratio
     score += title_score
 
     # 2. Artist presence
@@ -630,6 +722,27 @@ def select_best_youtube_url(
     return None
 
 
+def _normalize_cover_image(raw: bytes | None) -> tuple[bytes, str] | None:
+    """Validate cover bytes and convert WebP/other formats to Windows-compatible JPEG."""
+    if not raw:
+        return None
+    if raw.startswith(b"\xff\xd8\xff"):
+        return raw, "image/jpeg"
+    if raw.startswith(b"\x89PNG"):
+        return raw, "image/png"
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(raw)) as img:
+            rgb = img.convert("RGB")
+            buf = io.BytesIO()
+            rgb.save(buf, format="JPEG", quality=92, optimize=True)
+            return buf.getvalue(), "image/jpeg"
+    except Exception as exc:
+        _LOGGER.warning("Ignoring invalid or unsupported Spotify cover image bytes: %s", exc)
+        return None
+
+
 def _download_cover_bytes(cover_url: str | None, *, proxy: str | None = None) -> bytes | None:
     if not cover_url:
         return None
@@ -637,8 +750,11 @@ def _download_cover_bytes(cover_url: str | None, *, proxy: str | None = None) ->
         opener = build_ssl_opener(proxy)
         req = urllib.request.Request(cover_url, headers={"User-Agent": DEFAULT_USER_AGENT})
         with opener.open(req, timeout=15.0) as resp:
-            return resp.read(5 * 1024 * 1024)
-    except Exception:
+            raw = resp.read(5 * 1024 * 1024)
+        norm = _normalize_cover_image(raw)
+        return norm[0] if norm is not None else None
+    except Exception as exc:
+        _LOGGER.warning("Could not download Spotify cover art (%s): %s", cover_url, exc)
         return None
 
 
@@ -649,10 +765,11 @@ def apply_spotify_tags(
     cover_bytes: bytes | None = None,
     write_metadata: bool = True,
 ) -> bool:
-    """Write Spotify's title, artist, album, track number, and/or cover art via Mutagen."""
+    """Write Spotify's title, artist, album, track number, and/or Windows-compatible cover art."""
     if not file_path.is_file():
         return False
-    if not write_metadata and not cover_bytes:
+    norm_cover = _normalize_cover_image(cover_bytes) if cover_bytes else None
+    if not write_metadata and norm_cover is None:
         return True
     ext = file_path.suffix.lower()
     try:
@@ -665,20 +782,25 @@ def apply_spotify_tags(
             except id3_error:
                 tags = ID3()
             if write_metadata:
-                tags.setall("TIT2", [TIT2(encoding=3, text=track.title)])
+                # UTF-16 (encoding=1) + ID3v2.3 guarantees native rendering in Windows 11 Explorer & Media Player
+                tags.setall("TIT2", [TIT2(encoding=1, text=track.title)])
                 if track.artists:
-                    tags.setall("TPE1", [TPE1(encoding=3, text=track.artist_display)])
+                    tags.setall("TPE1", [TPE1(encoding=1, text=track.artist_display)])
                 if track.album:
-                    tags.setall("TALB", [TALB(encoding=3, text=track.album)])
+                    tags.setall("TALB", [TALB(encoding=1, text=track.album)])
                 if track.track_number:
-                    tags.setall("TRCK", [TRCK(encoding=3, text=str(track.track_number))])
-            if cover_bytes:
-                mime = "image/png" if cover_bytes.startswith(b"\x89PNG") else "image/jpeg"
+                    tags.setall("TRCK", [TRCK(encoding=1, text=str(track.track_number))])
+            if norm_cover is not None:
+                c_bytes, c_mime = norm_cover
+                # Windows Shell/Media Player requires ID3v2.3 APIC with empty description ("") and type=3 (Front Cover)
                 tags.setall(
                     "APIC",
-                    [APIC(encoding=3, mime=mime, type=3, desc="Cover", data=cover_bytes)],
+                    [APIC(encoding=0, mime=c_mime, type=3, desc="", data=c_bytes)],
                 )
-            tags.save(str(file_path))
+            try:
+                tags.save(str(file_path), v2_version=3)
+            except TypeError:
+                tags.save(str(file_path))
             return True
 
         if ext in (".m4a", ".mp4"):
@@ -693,13 +815,14 @@ def apply_spotify_tags(
                     audio["\xa9alb"] = [track.album]
                 if track.track_number:
                     audio["trkn"] = [(track.track_number, 0)]
-            if cover_bytes:
+            if norm_cover is not None:
+                c_bytes, c_mime = norm_cover
                 fmt = (
                     MP4Cover.FORMAT_PNG
-                    if cover_bytes.startswith(b"\x89PNG")
+                    if c_mime == "image/png"
                     else MP4Cover.FORMAT_JPEG
                 )
-                audio["covr"] = [MP4Cover(cover_bytes, imageformat=fmt)]
+                audio["covr"] = [MP4Cover(c_bytes, imageformat=fmt)]
             audio.save()
             return True
 
@@ -715,11 +838,12 @@ def apply_spotify_tags(
                     flac_audio["album"] = track.album
                 if track.track_number:
                     flac_audio["tracknumber"] = str(track.track_number)
-            if cover_bytes:
+            if norm_cover is not None:
+                c_bytes, c_mime = norm_cover
                 pic = Picture()
                 pic.type = 3
-                pic.mime = "image/png" if cover_bytes.startswith(b"\x89PNG") else "image/jpeg"
-                pic.data = cover_bytes
+                pic.mime = c_mime
+                pic.data = c_bytes
                 flac_audio.clear_pictures()
                 flac_audio.add_picture(pic)
             flac_audio.save()
@@ -740,16 +864,18 @@ def apply_spotify_tags(
                     opus_audio["album"] = track.album
                 if track.track_number:
                     opus_audio["tracknumber"] = str(track.track_number)
-            if cover_bytes:
+            if norm_cover is not None:
+                c_bytes, c_mime = norm_cover
                 pic = Picture()
                 pic.type = 3
-                pic.mime = "image/png" if cover_bytes.startswith(b"\x89PNG") else "image/jpeg"
-                pic.data = cover_bytes
+                pic.mime = c_mime
+                pic.data = c_bytes
                 opus_audio["metadata_block_picture"] = [
                     base64.b64encode(pic.write()).decode("ascii")
                 ]
             opus_audio.save()
             return True
-    except Exception:
+    except Exception as exc:
+        _LOGGER.warning("Failed to write Spotify tags to %s: %s", file_path, exc)
         return False
     return False

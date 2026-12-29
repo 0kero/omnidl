@@ -145,47 +145,64 @@ def test_bridge_preserves_default_quality_on_auto_short_best(
             return DownloadResult(success=True, url=request.url, mode=request.mode, title="Reel")
 
     service = OmniDLService(
-        app_version="3.2.0",
+        app_version="3.6.3",
         config_path=tmp_path / "config.json",
         history_store=history_store,
         queue_store=queue_store,
         engine=_MiniEngine(),  # type: ignore[arg-type]
     )
-    service.update_settings({"default_quality": "720p"})
+    default_out = str(tmp_path / "default_out")
+    service.update_settings(
+        {
+            "default_quality": "720p",
+            "compat_mp4": True,
+            "default_mode": "video",
+            "organize_by_platform": False,
+            "output_dir": default_out,
+        }
+    )
     bridge = WebUIBridge(service, window_title="OmniDL Test")
     monkeypatch.setattr(bridge, "_emit", lambda _n, _d: None)
 
-    # 1. Auto-Best short reel (preserve_default_quality=True) must NOT overwrite saved 720p
+    # 1. One-off 4K download with WhatsApp MP4 turned off & custom folder must NEVER mutate saved Settings
     res = bridge.start_download(
         {
-            "url": "https://example.com/reel/SampleReel01",
+            "url": "https://example.com/watch?v=Sample4KVid01",
             "mode": "video",
-            "quality": "best",
-            "preserve_default_quality": True,
-            "output_dir": str(tmp_path / "out"),
+            "quality": "2160p",
+            "compat_mp4": False,
+            "organize_by_platform": True,
+            "output_dir": str(tmp_path / "one_off_4k"),
         }
     )
     assert res["ok"] is True
     deadline = time.monotonic() + 3.0
     while time.monotonic() < deadline and bridge.has_active_work():
         time.sleep(0.02)
-    assert bridge.get_settings()["settings"]["default_quality"] == "720p"
+    saved = bridge.get_settings()["settings"]
+    assert saved["default_quality"] == "720p"
+    assert saved["compat_mp4"] is True
+    assert saved["organize_by_platform"] is False
+    assert saved["output_dir"] == default_out
 
-    # 2. Explicit user selection (preserve_default_quality=False) DOES persist new default_quality
-    res2 = bridge.start_download(
-        {
-            "url": "https://example.com/watch?v=SampleVid01",
-            "mode": "video",
-            "quality": "1080p",
-            "preserve_default_quality": False,
-            "output_dir": str(tmp_path / "out"),
-        }
-    )
-    assert res2["ok"] is True
-    deadline = time.monotonic() + 3.0
-    while time.monotonic() < deadline and bridge.has_active_work():
-        time.sleep(0.02)
+    # 2. Settings tab auto-save (update_settings) DOES persist changes immediately
+    upd = bridge.update_settings({"default_quality": "1080p", "compat_mp4": False})
+    assert upd["ok"] is True
     assert bridge.get_settings()["settings"]["default_quality"] == "1080p"
+    assert bridge.get_settings()["settings"]["compat_mp4"] is False
+
+    # 3. Settings HTML uses Auto-Saved status pill + Default Browser Cookies (no manual Save button)
+    html = (
+        Path(__file__).resolve().parents[1]
+        / "src"
+        / "omnidl"
+        / "webui"
+        / "static"
+        / "index.html"
+    ).read_text(encoding="utf-8")
+    assert 'id="settingsAutoSaveStatus"' in html
+    assert 'id="setCookiesBrowser"' in html
+    assert 'id="saveSettingsBtn"' not in html
 
 
 def test_windows_installer_and_webui_app_path_helpers(

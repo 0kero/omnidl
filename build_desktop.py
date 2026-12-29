@@ -115,7 +115,7 @@ def _run_pyinstaller(ico_path: Path) -> Path:
         "bottle",
         "--hidden-import",
         "proxy_tools",
-        "--hidden-import",
+        "--collect-submodules",
         "mutagen",
         "--hidden-import",
         "bs4",

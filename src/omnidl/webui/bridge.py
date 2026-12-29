@@ -317,8 +317,11 @@ class WebUIBridge:
     # Single Download
     # ------------------------------------------------------------------
     def _sanitize_bridge_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Strip privileged fields (ffmpeg_location) and guard auto_delete_cookies_file from JS."""
+        """Strip privileged fields, validate output_dir against OS roots, and guard auto_delete_cookies_file."""
         cleaned = {k: v for k, v in payload.items() if k != "ffmpeg_location"}
+        raw_out = cleaned.get("output_dir")
+        if raw_out is not None and str(raw_out).strip():
+            cleaned["output_dir"] = validate_output_dir(raw_out, block_system_roots=True)
         if not cleaned.get("auto_delete_cookies_file") or not cleaned.get("cookies_file"):
             return cleaned
         try:
@@ -332,7 +335,6 @@ class WebUIBridge:
     _sanitize_bridge_cookies_delete = _sanitize_bridge_payload
 
     def start_download(self, payload: dict[str, Any]) -> dict[str, Any]:
-        updated_settings: dict[str, Any] | None = None
         with self._lock:
             if self._installing_update:
                 return {
@@ -354,25 +356,7 @@ class WebUIBridge:
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 
-            # Persist non-sensitive UI defaults (never cookies_file; never clobber default_quality on Auto-Best Reels,
-            # and never wipe saved cookies_from_browser when doing a one-off cookies.txt download)
-            with contextlib.suppress(Exception):
-                patch: dict[str, Any] = {
-                    "output_dir": str(req.output_dir),
-                    "organize_by_platform": req.organize_by_platform,
-                    "default_audio_format": req.audio_format.value,
-                    "default_audio_bitrate": req.audio_bitrate,
-                    "default_image_format": req.image_format.value,
-                    "compat_mp4": req.compat_mp4,
-                }
-                if not req.cookies_file:
-                    patch["cookies_from_browser"] = req.cookies_from_browser
-                if not payload.get("preserve_default_quality"):
-                    patch["default_quality"] = req.quality.value
-                if req.mode.value in ("video", "audio"):
-                    patch["default_mode"] = req.mode.value
-                updated_settings = self._service.update_settings(patch)
-
+            # One-off downloads on the Download tab must NEVER mutate saved Settings defaults.
             self._downloading = True
             self._cancel_event = threading.Event()
             cancel_ev = self._cancel_event
@@ -451,7 +435,7 @@ class WebUIBridge:
             )
 
         threading.Thread(target=_worker, daemon=True).start()
-        return {"ok": True, "started": True, "settings": updated_settings}
+        return {"ok": True, "started": True}
 
     def cancel_download(self) -> dict[str, Any]:
         with self._lock:
@@ -464,7 +448,9 @@ class WebUIBridge:
     # ------------------------------------------------------------------
     # Native OS File / Folder Dialogs & Openers
     # ------------------------------------------------------------------
-    def browse_folder(self, initial_dir: str | None = None) -> dict[str, Any]:
+    def browse_folder(
+        self, initial_dir: str | None = None, save_as_default: bool = False
+    ) -> dict[str, Any]:
         if self._window is None:
             return {"ok": False, "path": None}
         try:
@@ -481,9 +467,10 @@ class WebUIBridge:
                 else (res if isinstance(res, str) and res else None)
             )
             if chosen_raw:
-                chosen = str(chosen_raw)
-                self._service.update_settings({"output_dir": chosen})
-                return {"ok": True, "path": chosen}
+                chosen = validate_output_dir(str(chosen_raw), block_system_roots=True)
+                if save_as_default:
+                    self._service.update_settings({"output_dir": chosen})
+                return {"ok": True, "path": chosen, "saved": bool(save_as_default)}
             return {"ok": False, "path": None}
         except Exception as exc:
             return {"ok": False, "path": None, "error": str(exc)}

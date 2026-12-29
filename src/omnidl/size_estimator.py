@@ -57,6 +57,41 @@ def _format_bytes(fmt: FormatOption, duration: float | None) -> tuple[int | None
     return None, False
 
 
+def _is_direct_http_protocol(protocol: str | None) -> bool:
+    """Return True for direct HTTP/DASH protocols (False for HLS/m3u8 peak-bitrate manifests)."""
+    if not protocol:
+        return True
+    low = protocol.lower()
+    return "m3u8" not in low and "hls" not in low
+
+
+def _vcodec_rank(vcodec: str | None) -> int:
+    """Mirror yt-dlp's default FormatSorter video codec preference: AV1 > VP9 > H.264."""
+    low = (vcodec or "").lower()
+    if low.startswith(("av01", "av1")):
+        return 4
+    if low.startswith(("vp9", "vp09")):
+        return 3
+    if low.startswith(("avc1", "h264")):
+        return 2
+    return 1
+
+
+def _acodec_rank(acodec: str | None, *, prefer_m4a: bool) -> int:
+    low = (acodec or "").lower()
+    if prefer_m4a:
+        if low.startswith(("mp4a", "aac")):
+            return 3
+        if "opus" in low:
+            return 2
+        return 1
+    if "opus" in low:
+        return 3
+    if low.startswith(("mp4a", "aac")):
+        return 2
+    return 1
+
+
 def _pick_best_audio(formats: list[FormatOption], *, prefer_m4a: bool = False) -> FormatOption | None:
     audios = [f for f in formats if f.is_audio_only]
     if not audios:
@@ -68,7 +103,9 @@ def _pick_best_audio(formats: list[FormatOption], *, prefer_m4a: bool = False) -
     return max(
         audios,
         key=lambda f: (
+            int(_is_direct_http_protocol(f.protocol)),
             int(bool(f.filesize_bytes and f.filesize_is_exact)),
+            _acodec_rank(f.acodec, prefer_m4a=prefer_m4a),
             f.abr or f.tbr or 0.0,
             f.filesize_bytes or 0,
         ),
@@ -90,8 +127,12 @@ def _pick_best_video(
         if capped:
             videos = capped
 
-    if compat_mp4:
-        avc = [f for f in videos if (f.vcodec or "").startswith("avc1")]
+    best_avail_height = max((f.height or 0) for f in videos)
+    # Mirror format_selector.py: only restrict to H.264/avc1 at <=1080p; do NOT silently cap
+    # 1440p/4K VP9/AV1 streams down to 1080p when Best / 1440p / 4K is requested.
+    use_h264_filter = compat_mp4 and best_avail_height <= 1080
+    if use_h264_filter:
+        avc = [f for f in videos if (f.vcodec or "").lower().startswith(("avc1", "h264"))]
         if avc:
             videos = avc
         else:
@@ -103,8 +144,11 @@ def _pick_best_video(
         videos,
         key=lambda f: (
             f.height or 0,
-            f.fps or 0.0,
+            int(_is_direct_http_protocol(f.protocol)),
             int(bool(f.filesize_bytes and f.filesize_is_exact)),
+            round(f.fps or 0.0),
+            0 if use_h264_filter else _vcodec_rank(f.vcodec),
+            int(f.is_video_only),
             f.vbr or f.tbr or 0.0,
             f.filesize_bytes or 0,
         ),
@@ -180,7 +224,7 @@ def estimate_download_size(
                 detail = f"WAV uncompressed (16-bit PCM){clip_suffix}"
             elif audio_format == AudioFormat.FLAC:
                 detail = f"FLAC lossless (approx){clip_suffix}"
-            elif audio_bitrate.isdigit() and int(audio_bitrate) > 0:
+            elif audio_bitrate.isascii() and audio_bitrate.isdigit() and int(audio_bitrate) > 0:
                 detail = f"{audio_format.value.upper()} @ {int(audio_bitrate)} kbps{clip_suffix}"
             else:
                 detail = f"{audio_format.value.upper()} Best VBR{clip_suffix}"
@@ -214,24 +258,35 @@ def estimate_download_size(
         return SizeEstimate(None, False, "Unknown", f"{best_vid.resolution} (size unreported)")
 
     needs_audio_merge = best_vid.acodec in (None, "none")
+    will_reencode_high_res = (
+        compat_mp4
+        and (best_vid.height or 0) > 1080
+        and not (best_vid.vcodec or "").lower().startswith(("avc1", "h264"))
+    )
     total_bytes = vid_bytes
-    all_exact = vid_exact and scale == 1.0
+    all_exact = vid_exact and scale == 1.0 and not will_reencode_high_res
     detail_parts = [f"{best_vid.height}p" if best_vid.height else best_vid.resolution]
 
     if needs_audio_merge:
-        best_aud = _pick_best_audio(info.formats, prefer_m4a=compat_mp4)
+        best_aud = _pick_best_audio(
+            info.formats,
+            prefer_m4a=(compat_mp4 and not will_reencode_high_res),
+        )
         if best_aud is not None:
             aud_bytes, aud_exact = _format_bytes(best_aud, duration)
             if aud_bytes is not None:
                 total_bytes = int((vid_bytes + aud_bytes) * 1.015)  # ~1.5% container overhead
                 all_exact = all_exact and aud_exact
-                detail_parts.append("MP4" if compat_mp4 else best_vid.ext.upper())
+                if will_reencode_high_res:
+                    detail_parts.append("MP4 (re-encode)")
+                else:
+                    detail_parts.append("MP4" if compat_mp4 else best_vid.ext.upper())
             else:
                 all_exact = False
         else:
             all_exact = False
     else:
-        detail_parts.append(best_vid.ext.upper())
+        detail_parts.append("MP4 (re-encode)" if will_reencode_high_res else best_vid.ext.upper())
 
     final_bytes = int(total_bytes * scale)
     return SizeEstimate(
@@ -254,7 +309,7 @@ def _estimate_audio_bytes_for_duration(
     if audio_format == AudioFormat.FLAC:
         return int(850.0 * 1000.0 / 8.0 * duration) + art_overhead, "FLAC"
     if audio_format in (AudioFormat.MP3, AudioFormat.M4A, AudioFormat.OPUS):
-        if audio_bitrate.isdigit() and int(audio_bitrate) > 0:
+        if audio_bitrate.isascii() and audio_bitrate.isdigit() and int(audio_bitrate) > 0:
             kbps = int(audio_bitrate)
             return int(kbps * 1000.0 / 8.0 * duration) + art_overhead, f"{audio_format.value.upper()} {kbps}k"
         return int(240.0 * 1000.0 / 8.0 * duration) + art_overhead, f"{audio_format.value.upper()} VBR"

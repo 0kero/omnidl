@@ -40,11 +40,11 @@
 ## Download & Install (Windows — No Python Required)
 
 1. Open [**Releases**](https://github.com/0kero/omnidl/releases) and download either:
-   - **`OmniDL-v3.6.2-Setup.exe`** *(Recommended — per-user installer into `%LOCALAPPDATA%\Programs\OmniDL`, smart version-aware upgrades with Reinstall/Repair and Downgrade prompts, registers in Windows Search, Start Menu, Desktop & Installed Apps with clean uninstall, no admin rights required)*, **or**
-   - **`OmniDL-v3.6.2-Windows.zip`** *(Portable — extract anywhere and launch `OmniDL.exe`)*.
+   - **`OmniDL-v3.6.3-Setup.exe`** *(Recommended — per-user installer into `%LOCALAPPDATA%\Programs\OmniDL`, smart version-aware upgrades with Reinstall/Repair and Downgrade prompts, registers in Windows Search, Start Menu, Desktop & Installed Apps with clean uninstall, no admin rights required)*, **or**
+   - **`OmniDL-v3.6.3-Windows.zip`** *(Portable — extract anywhere and launch `OmniDL.exe`)*.
 2. *(Optional)* Verify file integrity against `SHA256SUMS.txt`:
    ```powershell
-   Get-FileHash .\OmniDL-v3.6.2-Setup.exe -Algorithm SHA256
+   Get-FileHash .\OmniDL-v3.6.3-Setup.exe -Algorithm SHA256
    ```
 3. Launch **OmniDL** from Windows Search or your Desktop — `FFmpeg`, `FFprobe`, `Deno`, `yt-dlp`, `gallery-dl`, `curl-cffi`, and the modern WebView2 desktop interface work out of the box!
 

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "omnidl"
-version = "3.6.2"
+version = "3.6.3"
 description = "Universal Python video, audio & image downloader with Windows Desktop GUI, CLI, Clipping, Playlists, Galleries, Queue & History."
 readme = "README.md"
 license = { file = "LICENSE" }

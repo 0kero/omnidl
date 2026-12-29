@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https: http: data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; connect-src 'none'; object-src 'none'; base-uri 'self'; form-action 'none';" />
-  <title>OmniDL v3.6.2</title>
+  <title>OmniDL v3.6.3</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -22,7 +22,7 @@
           </div>
           <div class="brand-text">
             <div class="brand-name">OmniDL</div>
-            <div class="brand-ver" id="brandVersion">v3.6.2</div>
+            <div class="brand-ver" id="brandVersion">v3.6.3</div>
           </div>
           <button type="button" id="themeToggleBtn" class="icon-btn" title="Toggle Dark / Light Theme" aria-label="Toggle theme">
             <svg id="themeIconSun" class="hidden" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -251,6 +251,15 @@
                 <span>Clip</span>
               </button>
             </div>
+          </div>
+
+          <!-- High-Resolution + WhatsApp MP4 Notice Banner -->
+          <div id="compatHighResNotice" class="preview-notice-banner hidden">
+            <div class="preview-notice-left">
+              <span class="pill warn nowrap-pill">4K / 1440p</span>
+              <span class="preview-notice-text">1440p &amp; 4K streams use VP9/AV1 — keeping <strong>WhatsApp MP4</strong> on triggers slow H.264 re-encoding. Turn it off for fast native 1440p/4K downloads.</span>
+            </div>
+            <button type="button" id="disableCompatFor4kBtn" class="mini-btn">Turn Off for Native 4K</button>
           </div>
 
           <!-- Smart Per-Video Available Subtitles Bar (shown when Embed Subtitles is active after inspect) -->
@@ -485,11 +494,11 @@
         <div class="view-header">
           <div>
             <h1 class="view-title">Settings</h1>
-            <p class="view-sub">Stored atomically in <code>config.json</code>. Cookie file paths are never saved.</p>
+            <p class="view-sub">Changes save automatically to <code>config.json</code>. One-off tweaks on the Download tab never overwrite your defaults.</p>
           </div>
           <div class="btn-group">
+            <span id="settingsAutoSaveStatus" class="pill ok" aria-live="polite">Auto-Saved</span>
             <button type="button" id="resetSettingsBtn" class="btn secondary small-btn">Reset Defaults</button>
-            <button type="button" id="saveSettingsBtn" class="btn primary small-btn">Save Settings</button>
           </div>
         </div>
 
@@ -650,6 +659,22 @@
                   <div class="setting-desc">Leave blank for unlimited (e.g. 5M, 500K)</div>
                 </div>
                 <input id="setRateLimit" type="text" placeholder="Unlimited" class="compact-input mono w-160" aria-label="Speed rate limit" />
+              </div>
+              <div class="setting-row">
+                <div>
+                  <div class="setting-name">Default Browser Cookies</div>
+                  <div class="setting-desc">Browser session used by default (exported cookies.txt is always per-session)</div>
+                </div>
+                <select id="setCookiesBrowser" class="compact-select" aria-label="Default browser cookies">
+                  <option value="">None</option>
+                  <option value="firefox">Firefox</option>
+                  <option value="edge">Edge</option>
+                  <option value="chrome">Chrome</option>
+                  <option value="brave">Brave</option>
+                  <option value="opera">Opera</option>
+                  <option value="vivaldi">Vivaldi</option>
+                  <option value="chromium">Chromium</option>
+                </select>
               </div>
               <div class="setting-row">
                 <div>

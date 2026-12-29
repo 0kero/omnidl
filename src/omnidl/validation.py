@@ -94,7 +94,7 @@ def validate_audio_bitrate(raw: Any) -> str:
     text = str(raw or "").strip().lower().rstrip("k")
     if text in ("0", "vbr"):
         return "0"
-    if text.isdigit() and 32 <= int(text) <= 512:
+    if text.isascii() and text.isdigit() and 32 <= int(text) <= 512:
         return text
     raise ValueError(f"Invalid audio bitrate '{raw}'. Choose '0' (VBR) or 32–512 kbps.")
 

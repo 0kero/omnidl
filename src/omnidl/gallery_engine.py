@@ -14,6 +14,7 @@ import re
 import threading
 import time
 import urllib.request
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -489,6 +490,7 @@ def _finalize_downloaded_files(
     finished_msg: str,
     dest_dir: Path | None = None,
     staging_root: Path | None = None,
+    already_committed: set[Path] | None = None,
 ) -> DownloadResult:
     """Shared postprocessing, staging commit, and DownloadResult builder."""
     if request.mode == DownloadMode.AUDIO and (
@@ -506,16 +508,30 @@ def _finalize_downloaded_files(
             suggestion="Run 'omnidl doctor --bootstrap-ffmpeg' or install FFmpeg.",
         )
 
-    processed = _postprocess_gallery_files(
-        files,
-        mode=request.mode,
-        audio_format=request.audio_format,
-        audio_bitrate=request.audio_bitrate,
-        compat_mp4=request.compat_mp4,
-        ffmpeg_info=ffmpeg_info,
-        on_progress=emit,
-        cancel_event=cancel_event,
+    pre_done = already_committed or set()
+    to_process = [p for p in files if p not in pre_done]
+    newly_processed = (
+        _postprocess_gallery_files(
+            to_process,
+            mode=request.mode,
+            audio_format=request.audio_format,
+            audio_bitrate=request.audio_bitrate,
+            compat_mp4=request.compat_mp4,
+            ffmpeg_info=ffmpeg_info,
+            on_progress=emit,
+            cancel_event=cancel_event,
+        )
+        if to_process
+        else []
     )
+    processed: list[Path] = []
+    if pre_done:
+        for p in files:
+            if p in pre_done:
+                processed.append(p)
+        processed.extend(newly_processed)
+    else:
+        processed = newly_processed
     if not processed and request.mode == DownloadMode.AUDIO:
         return DownloadResult(
             success=False,
@@ -662,6 +678,33 @@ def _download_instagram_public_album(
                 except Exception:
                     tmp_v.unlink(missing_ok=True)
                     raise
+                if cancel_event is not None and cancel_event.is_set():
+                    raise DownloadCancelledError("Download cancelled by user.")
+                if request.mode != DownloadMode.AUDIO:
+                    if (
+                        request.compat_mp4
+                        and ffmpeg_info is not None
+                        and ffmpeg_info.available
+                        and ffmpeg_info.ffmpeg_path is not None
+                    ):
+                        out_v = ensure_whatsapp_compatible_mp4(
+                            out_v,
+                            ffmpeg_info.ffmpeg_path,
+                            ffmpeg_info.ffprobe_path,
+                            cancel_event=cancel_event,
+                            on_status=lambda msg: emit(
+                                ProgressEvent(status="postprocessing", percent=100.0, message=msg)
+                            ),
+                        )
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise DownloadCancelledError("Download cancelled by user.")
+                    out_v = commit_staged_file(
+                        out_v,
+                        out_dir,
+                        staging_root=staging_dir,
+                        overwrite=request.overwrite,
+                    )
+                    committed_local.append(out_v)
                 local_saved.append(out_v)
             else:
                 saved_photo = _download_single_direct_image(
@@ -701,6 +744,7 @@ def _download_instagram_public_album(
             finished_msg="Saved {count} Instagram item(s).",
             dest_dir=out_dir,
             staging_root=staging_dir,
+            already_committed=set(committed_local),
         )
     except DownloadCancelledError:
         uncommitted = [p for p in local_saved if p not in committed_local]
@@ -1100,7 +1144,7 @@ def download_gallery(
                         current_item_idx: list[int] = [0]
                         active_res_lock = threading.Lock()
                         active_sessions: list[Any] = []
-                        active_responses: list[Any] = []
+                        active_responses: deque[Any] = deque(maxlen=4)
                         job_done = threading.Event()
 
                         def _job_sleep(seconds: float, reason: str = "wait") -> None:

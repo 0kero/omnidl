@@ -134,6 +134,7 @@ def info_dict_to_media_info(url: str, info: dict[str, Any]) -> MediaInfo:
                 tbr=fmt.get("tbr"),
                 filesize_bytes=int(filesize) if isinstance(filesize, (int, float)) else None,
                 filesize_is_exact=isinstance(exact_size, (int, float)) and exact_size > 0,
+                protocol=str(fmt.get("protocol")) if fmt.get("protocol") else None,
                 note=str(fmt.get("format_note") or ""),
             )
         )

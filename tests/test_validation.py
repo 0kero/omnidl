@@ -48,6 +48,8 @@ def test_validation_helpers_normalize_and_reject_invalid_values(tmp_path: Path) 
     assert validate_audio_bitrate("320k") == "320"
     with pytest.raises(ValueError, match="Invalid audio bitrate"):
         validate_audio_bitrate("999")
+    with pytest.raises(ValueError, match="Invalid audio bitrate"):
+        validate_audio_bitrate("²")
 
     assert validate_sponsorblock("off") is None
     assert validate_sponsorblock("mark") == "mark"
@@ -82,3 +84,32 @@ def test_http_client_blocks_multicast_and_bridge_blocks_system_root_output_dir(
     res = bridge.update_settings({"output_dir": root_dir})
     assert res["ok"] is False
     assert "security" in res["error"].lower()
+
+    # Bridge start_download / queue_add / queue_add_bulk must also reject system root output_dir
+    res_dl = bridge.start_download({"url": "https://example.com/v", "output_dir": root_dir})
+    assert res_dl["ok"] is False
+    assert "security" in res_dl["error"].lower()
+
+    res_qa = bridge.queue_add({"url": "https://example.com/v", "output_dir": root_dir})
+    assert res_qa["ok"] is False
+    assert "security" in res_qa["error"].lower()
+
+    res_qb = bridge.queue_add_bulk(
+        "https://example.com/v1\nhttps://example.com/v2",
+        {"output_dir": root_dir},
+    )
+    assert res_qb["ok"] is False
+    assert "security" in res_qb["error"].lower()
+
+    # High-res WhatsApp MP4 notice banner exists in WebUI HTML
+    index_html = (
+        Path(__file__).resolve().parents[1]
+        / "src"
+        / "omnidl"
+        / "webui"
+        / "static"
+        / "index.html"
+    ).read_text(encoding="utf-8")
+    assert 'id="compatHighResNotice"' in index_html
+    assert 'id="disableCompatFor4kBtn"' in index_html
+

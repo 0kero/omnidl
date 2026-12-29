@@ -75,8 +75,27 @@
 
     App.updateClipAvailability();
     App.updatePlaylistAllSummary();
+    renderCompatHighResNotice();
     renderVideoSubtitlesBar();
     refreshSizeEstimate();
+  }
+
+  function renderCompatHighResNotice() {
+    const banner = $("compatHighResNotice");
+    if (!banner) return;
+    if (state.mode !== "video" || !$("compatChk").checked) {
+      banner.classList.add("hidden");
+      return;
+    }
+    const explicitHighRes = state.quality === "2160p" || state.quality === "1440p";
+    const inspectedHighRes =
+      state.quality === "best" &&
+      Boolean(
+        state.lastInfo &&
+          Array.isArray(state.lastInfo.video_heights) &&
+          state.lastInfo.video_heights.some((h) => Number(h) > 1080)
+      );
+    banner.classList.toggle("hidden", !(explicitHighRes || inspectedHighRes));
   }
 
   function setQuality(q, fromAutoBest = false) {
@@ -85,6 +104,7 @@
     document.querySelectorAll("#qualityChips .chip").forEach((c) => {
       c.classList.toggle("active", c.dataset.quality === q);
     });
+    renderCompatHighResNotice();
     refreshSizeEstimate();
   }
 
@@ -352,6 +372,7 @@
       setMode("video");
     }
     updateModeAvailability();
+    renderCompatHighResNotice();
 
     const purePl = isPurePlaylistUrl(url);
     state.playlistEnabled = purePl;
@@ -488,6 +509,7 @@
       setMode(info.suggested_mode);
     }
     updateModeAvailability();
+    renderCompatHighResNotice();
 
     // Auto-Best quality for short social videos & Reels (< 5 minutes) — also applies on cached re-paste of a new URL
     if (
@@ -824,6 +846,7 @@
       setClipEnabled(false);
       App.setPlaylistEnabled(false, false);
       updateModeAvailability();
+    renderCompatHighResNotice();
       App.updateClipAvailability();
       $("videoSubsBar").classList.add("hidden");
       $("previewNoticeBanner").classList.add("hidden");
@@ -926,7 +949,19 @@
     document.querySelectorAll("#bitrateRow .chip").forEach((c) => {
       c.addEventListener("click", () => setAudioBitrate(c.dataset.bitrate));
     });
-    $("compatChk").addEventListener("change", refreshSizeEstimate);
+    $("compatChk").addEventListener("change", () => {
+      renderCompatHighResNotice();
+      refreshSizeEstimate();
+    });
+    if ($("disableCompatFor4kBtn")) {
+      $("disableCompatFor4kBtn").addEventListener("click", () => {
+        $("compatChk").checked = false;
+        renderCompatHighResNotice();
+        refreshSizeEstimate();
+        appendLog("[Quality] Turned off WhatsApp MP4 for fast native 1440p/4K download.");
+        showToast("WhatsApp MP4 off — ready for native 1440p/4K", "info");
+      });
+    }
     $("subsChk").addEventListener("change", renderVideoSubtitlesBar);
 
     // Cookies selector + Netscape validation + Auto Re-Inspect
@@ -1047,12 +1082,13 @@
       runInspect(undefined, true);
     });
 
-    // Save To & Folder Open
+    // Save To & Folder Open (Download tab Browse is one-off for the current session; does not overwrite Settings default)
     $("browseFolderBtn").addEventListener("click", async () => {
-      const res = await api().browse_folder($("saveToInput").value);
+      const res = await api().browse_folder($("saveToInput").value, false);
       if (res && res.ok && res.path) {
         $("saveToInput").value = res.path;
-        $("setOutputDirText").textContent = res.path;
+      } else if (res && res.error) {
+        showToast(res.error, "err");
       }
     });
     $("openFolderBtn").addEventListener("click", async () => {

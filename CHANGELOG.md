@@ -2,6 +2,29 @@
 
 All notable changes to **OmniDL** are documented in this file.
 
+## [3.6.3] — 2026-12-29 (Windows Spotify Cover Art Fix, DASH/AV1 Size Accuracy, 4K WhatsApp MP4 Notice & Stopword Matching Gate)
+### Fixed
+- **Spotify MP3 Cover Art on Windows 11 (`spotify_resolver.py`, `build_desktop.py`)**:
+  - Switched MP3 tag persistence to **ID3v2.3** (`v2_version=3`) with UTF-16 (`encoding=1`) text frames and standard `APIC(encoding=0, type=3, desc="")` so album art renders natively in Windows 11 File Explorer and Media Player.
+  - Added `_normalize_cover_image()` to reject invalid/HTML bytes and automatically transcode WebP covers to JPEG via Pillow, added Spotify `oEmbed` `thumbnail_url` fallback when Embed JSON omits `cover_url`, logged cover/tag failures instead of swallowing them silently, and switched PyInstaller packaging from `--hidden-import mutagen` to `--collect-submodules mutagen`.
+- **File-Size Estimator Accuracy Across All Resolutions (`models.py`, `probe_service.py`, `size_estimator.py`)**:
+  - Recorded `protocol` and `is_video_only` on `FormatOption` and aligned `_pick_best_video()` / `_pick_best_audio()` with `yt-dlp`'s `FormatSorter` priority: direct HTTP/DASH and exact `filesize_bytes` outrank HLS `m3u8` manifests regardless of `60.0` vs `59.94` FPS rounding, and codec preference (`av01 > vp9 > avc1`) matches `yt-dlp` when `compat_mp4=False` or `>1080p`.
+  - Aligned `compat_mp4=True` filtering with `format_selector.py` so `1440p`/`4K`/`Best` streams on high-res videos are no longer falsely capped to `1080p` in the estimator and are labeled `MP4 (re-encode)` when re-encoding applies.
+- **Spotify Title Matching Stopword & Whole-Word Gate (`spotify_resolver.py`)**:
+  - Replaced substring title matching with whole-word token matching and boundary-checked phrases, filtered common English/Arabic stopwords (`the`, `you`, `and`, `for`, `في`, `من`, etc.), and required meaningful-word overlap (`>= 50%`, or `>= 60%` for all-stopword titles) so alternate songs by the same artist cannot pass on shared connector words.
+- **Security, Memory & Carousel Consistency (`webui/bridge.py`, `gallery_engine.py`, `validation.py`)**:
+  - Applied `validate_output_dir(..., block_system_roots=True)` inside `_sanitize_bridge_payload()` covering `start_download()`, `queue_add()`, and `queue_add_bulk()`.
+  - Bounded `active_responses` inside `gallery_engine.py` with `deque(maxlen=4)` to prevent memory growth on large galleries, added per-item commits for public Instagram video carousels, and required `text.isascii()` before `isdigit()` in audio bitrate validation.
+
+### Improved
+- **Session-Isolated Download Controls & Instant Auto-Save Settings (`webui/bridge.py`, `index.html`, `tabs_ui.js`, `app.js`)**:
+  - Decoupled one-off Download tab tweaks (quality, `WhatsApp MP4`, mode, audio/image format, `By Platform`, cookies, and `Browse` folder) from `config.json` so single downloads never overwrite your saved defaults.
+  - Replaced the manual **Save Settings** button with instant auto-save across every Settings control (dropdowns, toggles, subtitle language chips, folder picker, and debounced text inputs) with a live `Auto-Saved` / `Saved` status indicator, and added a **Default Browser Cookies** selector in Settings.
+- **Inline `4K / 1440p` + `WhatsApp MP4` Notice Banner (`index.html`, `app.js`)**: Added a contextual notice banner whenever `WhatsApp MP4` is enabled alongside `1440p`, `4K`, or `Best` on `>1080p` videos, with a one-click **Turn Off for Native 4K** toggle.
+- **Real Mutagen MP3 Verification (`tests/test_spotify.py`, `tests/test_size_estimator.py`, `tests/test_validation.py`)**: Added real Mutagen ID3v2.3 WebP→JPEG round-trip tests, 1080p60/4K DASH vs HLS accuracy tests, stopword/substring gate tests, and bridge payload guard tests (`287 passed`).
+
+---
+
 ## [3.6.2] — 2026-12-29 (Gallery Instant Cancel & Per-Item Commit, Spotify Title Gate, DASH Size Accuracy, Smart Installer & Structural Hardening)
 ### Fixed (Reliability & Correctness)
 - **Instant Cancellation, Wikimedia Policy & Per-Item Image Commits (`gallery_engine.py`, `staging.py`, `app.js`)**:
@@ -266,6 +289,7 @@ All notable changes to **OmniDL** are documented in this file.
 - Spotify Track/Album/Public Playlist metadata matching + Mutagen tagging, and Instagram photo/carousel fallback via `curl-cffi`.
 - Standalone Windows Desktop executable (`OmniDL.exe`) with bundled FFmpeg/FFprobe and Arabic keyboard `Ctrl+A/C/V/X/Z` shortcut fix.
 
+[3.6.3]: https://github.com/0kero/omnidl/compare/v3.6.2...v3.6.3
 [3.6.2]: https://github.com/0kero/omnidl/compare/v3.6.1...v3.6.2
 [3.6.1]: https://github.com/0kero/omnidl/compare/v3.6.0...v3.6.1
 [3.6.0]: https://github.com/0kero/omnidl/compare/v3.5.0...v3.6.0

@@ -653,3 +653,118 @@ def test_spotify_matching_title_gate_radio_edit_and_truncated_warning(tmp_path: 
     assert "first 100 tracks" in res.warning_message
 
 
+def test_spotify_real_mutagen_mp3_id3v23_cover_art_and_stopword_gate(tmp_path: Path) -> None:
+    import io
+
+    from mutagen.id3 import ID3
+    from PIL import Image
+
+    from omnidl.spotify_resolver import (
+        SpotifyTrack,
+        _normalize_cover_image,
+        apply_spotify_tags,
+        select_best_youtube_url,
+    )
+
+    # 1. Real Mutagen MP3 round-trip: ID3v2.3 + empty APIC desc + WebP->JPEG conversion
+    mp3_path = tmp_path / "real_sample.mp3"
+    # Minimal valid MPEG1 Layer 3 128kbps 44.1kHz frames so mutagen writes real ID3 header
+    mp3_frame = b"\xff\xfb\x90\x00" + (b"\x00" * 413)
+    mp3_path.write_bytes(mp3_frame * 4)
+
+    webp_buf = io.BytesIO()
+    Image.new("RGB", (64, 64), (40, 90, 200)).save(webp_buf, format="WEBP")
+    webp_bytes = webp_buf.getvalue()
+
+    real_track = SpotifyTrack(
+        title="أغنية تجريبية - Sample Track",
+        artists=["Sample Artist"],
+        album="Sample Album",
+        track_number=3,
+    )
+    assert apply_spotify_tags(mp3_path, real_track, cover_bytes=webp_bytes) is True
+
+    tags = ID3(str(mp3_path))
+    assert tags.version == (2, 3, 0)
+    assert tags["TIT2"].text == ["أغنية تجريبية - Sample Track"]
+    assert tags["TPE1"].text == ["Sample Artist"]
+    assert tags["TALB"].text == ["Sample Album"]
+    assert tags["TRCK"].text == ["3"]
+    apics = tags.getall("APIC")
+    assert len(apics) == 1
+    assert apics[0].type == 3
+    assert apics[0].desc == ""
+    assert apics[0].mime == "image/jpeg"
+    assert apics[0].data.startswith(b"\xff\xd8\xff")
+
+    # Invalid HTML bytes must NOT be written as fake JPEG cover art
+    assert _normalize_cover_image(b"<html>403 Forbidden</html>") is None
+
+    # 2. Stopword & substring collisions by same artist + same duration MUST be rejected
+    sw_track = SpotifyTrack(
+        title="The Night Sky",
+        artists=["Sample Artist"],
+        duration_seconds=210.0,
+    )
+    wrong_same_stopword = [
+        {
+            "id": "WrongSw0001",
+            "title": "Sample Artist - The Ocean Breeze (Official Audio)",
+            "channel": "Sample Artist - Topic",
+            "duration": 210,
+        }
+    ]
+    assert select_best_youtube_url(sw_track, wrong_same_stopword) is None
+
+    you_track = SpotifyTrack(
+        title="Wait for You",
+        artists=["Sample Artist"],
+        duration_seconds=195.0,
+    )
+    wrong_you = [
+        {
+            "id": "WrongYou001",
+            "title": "Sample Artist - Dance with You (Official Audio)",
+            "channel": "Sample Artist - Topic",
+            "duration": 195,
+        }
+    ]
+    assert select_best_youtube_url(you_track, wrong_you) is None
+
+    # Substring false match ("Art" inside "Party") must be rejected
+    art_track = SpotifyTrack(title="Art", artists=["Sample Artist"], duration_seconds=180.0)
+    assert (
+        select_best_youtube_url(
+            art_track,
+            [
+                {
+                    "id": "Party000001",
+                    "title": "Sample Artist - Party Time",
+                    "channel": "Sample Artist - Topic",
+                    "duration": 180,
+                }
+            ],
+        )
+        is None
+    )
+
+    # All-stopword song title ("You and Me") matches itself but rejects unrelated "Wait for You"
+    all_sw = SpotifyTrack(title="You and Me", artists=["Sample Artist"], duration_seconds=200.0)
+    assert select_best_youtube_url(all_sw, wrong_you) is None
+    assert (
+        select_best_youtube_url(
+            all_sw,
+            [
+                {
+                    "id": "YouAndMe001",
+                    "title": "Sample Artist - You and Me (Official Audio)",
+                    "channel": "Sample Artist - Topic",
+                    "duration": 200,
+                }
+            ],
+        )
+        == "https://www.youtube.com/watch?v=YouAndMe001"
+    )
+
+
+

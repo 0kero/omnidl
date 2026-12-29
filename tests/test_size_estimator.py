@@ -220,3 +220,127 @@ def test_size_estimator_prefers_exact_dash_filesize_over_inflated_hls_bitrate() 
     assert 137 * 1024 * 1024 <= est.bytes_estimate <= 141 * 1024 * 1024
     assert est.is_exact is True
 
+
+def test_size_estimator_1080p60_hls_vs_av1_dash_and_4k_reencode_alignment() -> None:
+    info = MediaInfo(
+        url="https://example.com/watch?v=Sample1080p60",
+        title="Sample 1080p60 & 4K Video",
+        platform="YouTube",
+        duration_seconds=180.0,
+        formats=[
+            # HLS m3u8 1080p60 with inflated peak bitrate and fps=60.0 (93 MB approx)
+            FormatOption(
+                format_id="hls-1080",
+                ext="mp4",
+                resolution="1920x1080",
+                vcodec="avc1.64002a",
+                acodec="none",
+                height=1080,
+                fps=60.0,
+                tbr=4150.0,
+                protocol="m3u8_native",
+                filesize_bytes=93 * 1024 * 1024,
+                filesize_is_exact=False,
+            ),
+            # HTTPS DASH H.264 1080p59.94 (exact 80 MB)
+            FormatOption(
+                format_id="299",
+                ext="mp4",
+                resolution="1920x1080",
+                vcodec="avc1.64002a",
+                acodec="none",
+                height=1080,
+                fps=59.94,
+                tbr=3600.0,
+                protocol="https",
+                filesize_bytes=80 * 1024 * 1024,
+                filesize_is_exact=True,
+            ),
+            # HTTPS DASH AV1 1080p59.94 (exact 52 MB — what yt-dlp picks when compat_mp4=False!)
+            FormatOption(
+                format_id="399",
+                ext="mp4",
+                resolution="1920x1080",
+                vcodec="av01.0.09M.08",
+                acodec="none",
+                height=1080,
+                fps=59.94,
+                tbr=2350.0,
+                protocol="https",
+                filesize_bytes=52 * 1024 * 1024,
+                filesize_is_exact=True,
+            ),
+            # HTTPS DASH VP9 4K (exact 190 MB)
+            FormatOption(
+                format_id="315",
+                ext="webm",
+                resolution="3840x2160",
+                vcodec="vp9",
+                acodec="none",
+                height=2160,
+                fps=60.0,
+                tbr=8600.0,
+                protocol="https",
+                filesize_bytes=190 * 1024 * 1024,
+                filesize_is_exact=True,
+            ),
+            # HTTPS DASH Opus audio (exact 5 MB)
+            FormatOption(
+                format_id="251",
+                ext="webm",
+                resolution="audio only",
+                vcodec="none",
+                acodec="opus",
+                abr=160.0,
+                protocol="https",
+                filesize_bytes=5 * 1024 * 1024,
+                filesize_is_exact=True,
+            ),
+            # HTTPS DASH M4A audio (exact 4 MB)
+            FormatOption(
+                format_id="140",
+                ext="m4a",
+                resolution="audio only",
+                vcodec="none",
+                acodec="mp4a.40.2",
+                abr=128.0,
+                protocol="https",
+                filesize_bytes=4 * 1024 * 1024,
+                filesize_is_exact=True,
+            ),
+        ],
+    )
+
+    # 1. compat_mp4=False at 1080p picks exact AV1 DASH (~57.9 MB), NOT 93 MB HLS or 84 MB AVC1
+    est_av1 = estimate_download_size(
+        info, mode=DownloadMode.VIDEO, quality=VideoQuality.FHD_1080, compat_mp4=False
+    )
+    assert est_av1.is_exact is True
+    assert est_av1.bytes_estimate is not None
+    assert 56 * 1024 * 1024 <= est_av1.bytes_estimate <= 59 * 1024 * 1024
+
+    # 2. compat_mp4=True at 1080p picks exact H.264 HTTPS DASH (84 MB + overhead), NOT 93 MB HLS m3u8
+    est_h264 = estimate_download_size(
+        info, mode=DownloadMode.VIDEO, quality=VideoQuality.FHD_1080, compat_mp4=True
+    )
+    assert est_h264.is_exact is True
+    assert est_h264.bytes_estimate is not None
+    assert 83 * 1024 * 1024 <= est_h264.bytes_estimate <= 87 * 1024 * 1024
+
+    # 3. compat_mp4=True at 4K aligns with format_selector: shows 2160p MP4 (re-encode) instead of capping to 1080p
+    est_4k_compat = estimate_download_size(
+        info, mode=DownloadMode.VIDEO, quality=VideoQuality.UHD_4K, compat_mp4=True
+    )
+    assert "2160p" in est_4k_compat.detail
+    assert "re-encode" in est_4k_compat.detail
+    assert est_4k_compat.is_exact is False
+
+    # 4. compat_mp4=False at 4K gives exact native VP9 2160p size
+    est_4k_native = estimate_download_size(
+        info, mode=DownloadMode.VIDEO, quality=VideoQuality.UHD_4K, compat_mp4=False
+    )
+    assert "2160p" in est_4k_native.detail
+    assert "re-encode" not in est_4k_native.detail
+    assert est_4k_native.is_exact is True
+
+

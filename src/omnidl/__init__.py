@@ -1,6 +1,6 @@
 """OmniDL — Universal Python Video, Audio & Image Downloader."""
 
-__version__ = "3.6.2"
+__version__ = "3.6.3"
 
 from .updater import (
     AppUpdateCheckResult,

@@ -7,6 +7,41 @@
   const { state, $, api, showToast, appendLog, showConfirm, applyTheme, switchTab } = App;
   const { escapeHtml, formatLangLabel, fmtBytes, parentDir } = window.OmniUtils;
 
+  let settingsSaveBadgeTimer = null;
+  let settingsTextDebounce = null;
+
+  function setSettingsSaveBadge(text, kind) {
+    const el = $("settingsAutoSaveStatus");
+    if (!el) return;
+    el.textContent = text;
+    el.className = `pill ${kind || "ok"}`;
+  }
+
+  async function autoSaveSettingsPatch(patch) {
+    if (!api()) return false;
+    clearTimeout(settingsSaveBadgeTimer);
+    setSettingsSaveBadge("Saving...", "accent");
+    let res = null;
+    try {
+      res = await api().update_settings(patch);
+    } catch (err) {
+      setSettingsSaveBadge("Save Failed", "err");
+      showToast((err && err.message) || "Failed to save setting", "err");
+      return false;
+    }
+    if (res && res.ok) {
+      hydrateSettings(res.settings, true);
+      setSettingsSaveBadge("Saved", "ok");
+      settingsSaveBadgeTimer = setTimeout(() => {
+        setSettingsSaveBadge("Auto-Saved", "ok");
+      }, 1800);
+      return true;
+    }
+    setSettingsSaveBadge("Invalid", "err");
+    showToast((res && res.error) || "Invalid setting value", "err");
+    return false;
+  }
+
   // ------------------------------------------------------------------
   // Settings Subtitle Language Chips
   // ------------------------------------------------------------------
@@ -35,6 +70,7 @@
         const rm = btn.dataset.rmSublang;
         state.preferredSubLangs = state.preferredSubLangs.filter((c) => c !== rm);
         renderSettingsSubLangChips();
+        autoSaveSettingsPatch({ default_subtitle_langs: [...state.preferredSubLangs] });
       });
     });
   }
@@ -52,6 +88,7 @@
     }
     state.preferredSubLangs.push(code);
     renderSettingsSubLangChips();
+    autoSaveSettingsPatch({ default_subtitle_langs: [...state.preferredSubLangs] });
     return true;
   }
 
@@ -266,10 +303,15 @@
     $("setProxy").value = s.default_proxy || "";
     $("setAutoUpdate").checked = Boolean(s.auto_update_engine);
     $("setCheckAppUpdates").checked = s.check_app_updates !== false;
-    if (s.cookies_from_browser) {
-      $("cookiesSelect").value = s.cookies_from_browser;
-    } else if (!state.cookiesFile) {
-      $("cookiesSelect").value = "none";
+    if ($("setCookiesBrowser")) {
+      $("setCookiesBrowser").value = s.cookies_from_browser || "";
+    }
+    if (!keepCurrentMedia) {
+      if (s.cookies_from_browser) {
+        $("cookiesSelect").value = s.cookies_from_browser;
+      } else if (!state.cookiesFile) {
+        $("cookiesSelect").value = "none";
+      }
     }
     if (App.renderVideoSubtitlesBar) App.renderVideoSubtitlesBar();
   }
@@ -485,18 +527,97 @@
       }
     });
 
-    // Settings Controls
-    $("setTheme").addEventListener("change", async () => {
+    // Settings Controls — Instant Auto-Save (no Save button needed)
+    $("setTheme").addEventListener("change", () => {
       applyTheme($("setTheme").value);
-      if (api()) await api().set_theme($("setTheme").value);
+      autoSaveSettingsPatch({ theme: $("setTheme").value });
     });
     $("setBrowseOutputBtn").addEventListener("click", async () => {
-      const res = await api().browse_folder($("saveToInput").value);
+      const currentDefault = $("setOutputDirText").textContent || $("saveToInput").value;
+      const res = await api().browse_folder(currentDefault, true);
       if (res && res.ok && res.path) {
         $("saveToInput").value = res.path;
         $("setOutputDirText").textContent = res.path;
+        state.settings.output_dir = res.path;
+        setSettingsSaveBadge("Saved", "ok");
+        clearTimeout(settingsSaveBadgeTimer);
+        settingsSaveBadgeTimer = setTimeout(() => setSettingsSaveBadge("Auto-Saved", "ok"), 1800);
+      } else if (res && res.error) {
+        showToast(res.error, "err");
       }
     });
+    $("setByPlatform").addEventListener("change", () => {
+      autoSaveSettingsPatch({ organize_by_platform: $("setByPlatform").checked });
+    });
+    $("setCompatMp4").addEventListener("change", () => {
+      autoSaveSettingsPatch({ compat_mp4: $("setCompatMp4").checked });
+    });
+    $("setQuality").addEventListener("change", () => {
+      autoSaveSettingsPatch({ default_quality: $("setQuality").value });
+    });
+    $("setShortBestQuality").addEventListener("change", () => {
+      autoSaveSettingsPatch({ short_video_best_quality: $("setShortBestQuality").checked });
+    });
+    $("setAudioFmt").addEventListener("change", () => {
+      autoSaveSettingsPatch({ default_audio_format: $("setAudioFmt").value });
+    });
+    $("setAudioBitrate").addEventListener("change", () => {
+      autoSaveSettingsPatch({ default_audio_bitrate: $("setAudioBitrate").value });
+    });
+    if ($("setImageFmt")) {
+      $("setImageFmt").addEventListener("change", () => {
+        autoSaveSettingsPatch({ default_image_format: $("setImageFmt").value });
+      });
+    }
+    $("setEmbedMeta").addEventListener("change", () => {
+      const v = $("setEmbedMeta").checked;
+      autoSaveSettingsPatch({ embed_metadata: v, embed_thumbnail: v });
+    });
+    $("setDefaultSubs").addEventListener("change", () => {
+      autoSaveSettingsPatch({ default_subtitles: $("setDefaultSubs").checked });
+    });
+    if ($("setSponsorBlock")) {
+      $("setSponsorBlock").addEventListener("change", () => {
+        autoSaveSettingsPatch({ sponsorblock: $("setSponsorBlock").value || null });
+      });
+    }
+    if ($("setCookiesBrowser")) {
+      $("setCookiesBrowser").addEventListener("change", () => {
+        autoSaveSettingsPatch({ cookies_from_browser: $("setCookiesBrowser").value || null });
+      });
+    }
+    $("setAutoUpdate").addEventListener("change", () => {
+      autoSaveSettingsPatch({ auto_update_engine: $("setAutoUpdate").checked });
+    });
+    $("setCheckAppUpdates").addEventListener("change", () => {
+      autoSaveSettingsPatch({ check_app_updates: $("setCheckAppUpdates").checked });
+    });
+
+    const saveFragments = () => {
+      const n = Math.max(1, Math.min(16, parseInt($("setFragments").value, 10) || 4));
+      $("setFragments").value = String(n);
+      autoSaveSettingsPatch({ concurrent_fragments: n });
+    };
+    $("setFragments").addEventListener("change", saveFragments);
+
+    const saveRateLimit = () => {
+      autoSaveSettingsPatch({ default_rate_limit: $("setRateLimit").value.trim() || null });
+    };
+    $("setRateLimit").addEventListener("change", saveRateLimit);
+    $("setRateLimit").addEventListener("input", () => {
+      clearTimeout(settingsTextDebounce);
+      settingsTextDebounce = setTimeout(saveRateLimit, 650);
+    });
+
+    const saveProxy = () => {
+      autoSaveSettingsPatch({ default_proxy: $("setProxy").value.trim() || null });
+    };
+    $("setProxy").addEventListener("change", saveProxy);
+    $("setProxy").addEventListener("input", () => {
+      clearTimeout(settingsTextDebounce);
+      settingsTextDebounce = setTimeout(saveProxy, 650);
+    });
+
     $("setSubLangQuickSelect").addEventListener("change", () => {
       const val = $("setSubLangQuickSelect").value;
       if (val) {
@@ -517,41 +638,13 @@
         }
       }
     });
-    $("saveSettingsBtn").addEventListener("click", async () => {
-      const patch = {
-        theme: $("setTheme").value,
-        organize_by_platform: $("setByPlatform").checked,
-        compat_mp4: $("setCompatMp4").checked,
-        default_quality: $("setQuality").value,
-        short_video_best_quality: $("setShortBestQuality").checked,
-        default_audio_format: $("setAudioFmt").value,
-        default_audio_bitrate: $("setAudioBitrate").value,
-        default_image_format: ($("setImageFmt") && $("setImageFmt").value) || "original",
-        embed_metadata: $("setEmbedMeta").checked,
-        embed_thumbnail: $("setEmbedMeta").checked,
-        default_subtitles: $("setDefaultSubs").checked,
-        sponsorblock: ($("setSponsorBlock") && $("setSponsorBlock").value) || null,
-        default_subtitle_langs: [...state.preferredSubLangs],
-        concurrent_fragments: Math.max(1, Math.min(16, parseInt($("setFragments").value, 10) || 4)),
-        default_rate_limit: $("setRateLimit").value.trim() || null,
-        default_proxy: $("setProxy").value.trim() || null,
-        auto_update_engine: $("setAutoUpdate").checked,
-        check_app_updates: $("setCheckAppUpdates").checked,
-      };
-      const res = await api().update_settings(patch);
-      if (res && res.ok) {
-        hydrateSettings(res.settings, true);
-        showToast("Settings saved", "ok");
-      } else {
-        showToast((res && res.error) || "Failed to save settings", "err");
-      }
-    });
     $("resetSettingsBtn").addEventListener("click", async () => {
       const ok = await showConfirm("Reset Settings", "Restore all OmniDL settings back to their default values?", "Reset");
       if (!ok) return;
       const res = await api().reset_settings();
       if (res && res.ok) {
         hydrateSettings(res.settings);
+        setSettingsSaveBadge("Auto-Saved", "ok");
         showToast("Settings reset to defaults", "info");
       }
     });

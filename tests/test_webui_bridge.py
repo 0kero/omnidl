@@ -197,7 +197,8 @@ def test_webui_bridge_cookies_reset_probe_cache_and_settings_validation(
     )
     assert req_explicit_none.cookies_from_browser is None
 
-    # Starting a download with cookies_from_browser=None clears config persistence too
+    # Starting a one-off download with cookies_from_browser=None runs unauthenticated without
+    # overwriting the user's saved default in Settings; Settings update_settings clears it cleanly.
     res = bridge.start_download(
         {
             "url": "https://example.com/SampleVid01",
@@ -209,6 +210,8 @@ def test_webui_bridge_cookies_reset_probe_cache_and_settings_validation(
     deadline = time.monotonic() + 3.0
     while time.monotonic() < deadline and bridge.has_active_work():
         time.sleep(0.02)
+    assert bridge.get_settings()["settings"]["cookies_from_browser"] == "edge"
+    assert bridge.update_settings({"cookies_from_browser": None})["ok"] is True
     assert bridge.get_settings()["settings"]["cookies_from_browser"] is None
 
     # Probe cache: auth-aware key + force_refresh bypass
